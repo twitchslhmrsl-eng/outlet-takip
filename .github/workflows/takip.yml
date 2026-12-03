@@ -27,14 +27,13 @@ jobs:
 
       - name: Kurulum
         run: |
-          pip install patchright requests
-          patchright install chrome
+          pip install seleniumbase beautifulsoup4 requests
 
       - name: Siteleri Tara
         env:
           TELEGRAM_TOKEN: ${{ secrets.TELEGRAM_TOKEN }}
           TELEGRAM_CHAT_ID: ${{ secrets.TELEGRAM_CHAT_ID }}
-        run: xvfb-run -a python outlet_tracker.py
+        run: python outlet_tracker.py
 
       - name: Kayıtları Güncelle
         run: |
