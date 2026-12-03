@@ -24,14 +24,14 @@ jobs:
 
       - name: Kurulum
         run: |
-          pip install playwright requests
-          playwright install chromium --with-deps
+          pip install patchright requests
+          patchright install chrome
 
       - name: Siteleri Tara
         env:
           TELEGRAM_TOKEN: ${{ secrets.TELEGRAM_TOKEN }}
           TELEGRAM_CHAT_ID: ${{ secrets.TELEGRAM_CHAT_ID }}
-        run: python outlet_tracker.py
+        run: xvfb-run -a python outlet_tracker.py
 
       - name: Kayıtları Güncelle
         run: |
