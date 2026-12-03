@@ -11,6 +11,7 @@ from seleniumbase import SB
 TELEGRAM_TOKEN = os.getenv("TELEGRAM_TOKEN")
 TELEGRAM_CHAT_ID = os.getenv("TELEGRAM_CHAT_ID")
 DATA_FILE = "seen.json"
+MAX_NOTIFY_PER_SITE = 25
 PRICE_RE = re.compile(r"(?:₺\s*)?(\d{1,3}(?:\.\d{3})*(?:,\d{2})?)\s*(?:TL|₺)")
 
 SITES = [
@@ -19,8 +20,10 @@ SITES = [
         "base_url": "https://www.teknosa.com/outlet",
         "page_url": "https://www.teknosa.com/outlet?page={page}",
         "link_pattern": "-p-",
-        "max_pages": 60,
+        "max_pages": 150,
         "use_cdp": False,
+        "fast_fetch": True,
+        "start_page_param": 1,
     },
     {
         "name": "Vatan Bilgisayar",
@@ -29,6 +32,8 @@ SITES = [
         "link_pattern": ".html",
         "max_pages": 30,
         "use_cdp": True,
+        "fast_fetch": False,
+        "start_page_param": 2,
     },
     {
         "name": "MediaMarkt",
@@ -37,6 +42,8 @@ SITES = [
         "link_pattern": "/tr/product/",
         "max_pages": 30,
         "use_cdp": False,
+        "fast_fetch": False,
+        "start_page_param": 2,
     },
 ]
 
@@ -62,9 +69,9 @@ def save_seen(urls: set):
         json.dump(sorted(urls), f, ensure_ascii=False, indent=2)
 
 
-def is_cloudflare(title: str) -> bool:
-    t = (title or "").lower()
-    return any(k in t for k in ("dakika", "moment", "cloudflare", "attention required", "access denied"))
+def is_cloudflare(text: str) -> bool:
+    t = (text or "").lower()
+    return any(k in t for k in ("bir dakika lütfen", "just a moment", "attention required", "access denied"))
 
 
 def pass_cloudflare(sb, url: str, first_page: bool) -> str:
@@ -104,6 +111,22 @@ def pass_cloudflare_cdp(sb, url: str, first_page: bool) -> tuple[str, str]:
         title = sb.cdp.get_title()
 
     return title, sb.cdp.get_page_source()
+
+
+def fetch_html_in_browser(sb, url: str) -> str:
+    return (
+        sb.execute_async_script(
+            """
+            const done = arguments[arguments.length - 1];
+            fetch(arguments[0], { credentials: 'include' })
+              .then(r => r.ok ? r.text() : '')
+              .then(t => done(t))
+              .catch(() => done(''));
+            """,
+            url,
+        )
+        or ""
+    )
 
 
 def extract_price(anchor, link_pattern: str) -> str:
@@ -159,31 +182,52 @@ def scrape_site(site: dict) -> tuple[list[dict], str]:
     all_items = []
     seen_in_site = set()
     first_title = ""
+    empty_streak = 0
 
     with SB(uc=True, xvfb=True, locale_code="tr") as sb:
-        for page_num in range(1, site["max_pages"] + 1):
-            url = site["base_url"] if page_num == 1 else site["page_url"].format(page=page_num)
+        for step in range(site["max_pages"]):
+            if step == 0:
+                url = site["base_url"]
+            else:
+                page_param = site["start_page_param"] + (step - 1)
+                url = site["page_url"].format(page=page_param)
+
             try:
                 if site.get("use_cdp"):
-                    title, html = pass_cloudflare_cdp(sb, url, first_page=(page_num == 1))
+                    title, html = pass_cloudflare_cdp(sb, url, first_page=(step == 0))
+                    if step == 0:
+                        first_title = title
+                    if is_cloudflare(title):
+                        break
+                elif step == 0 or not site.get("fast_fetch"):
+                    title = pass_cloudflare(sb, url, first_page=(step == 0))
+                    if step == 0:
+                        first_title = title
+                    if is_cloudflare(title):
+                        break
+                    html = sb.get_page_source()
                 else:
-                    title = pass_cloudflare(sb, url, first_page=(page_num == 1))
-                    html = sb.get_page_source() if not is_cloudflare(title) else ""
-
-                if page_num == 1:
-                    first_title = title
-                if is_cloudflare(title):
-                    break
+                    html = fetch_html_in_browser(sb, url)
+                    if not html or is_cloudflare(html[:1500]):
+                        title = pass_cloudflare(sb, url, first_page=False)
+                        if is_cloudflare(title):
+                            break
+                        html = sb.get_page_source()
             except Exception as e:
-                if page_num == 1:
+                if step == 0:
                     first_title = f"Hata: {str(e)[:60]}"
                 break
 
             page_new = parse_products(html, url, site["name"], site["link_pattern"], seen_in_site)
             if not page_new:
-                break
-            all_items.extend(page_new)
-            time.sleep(random.uniform(1.0, 2.2))
+                empty_streak += 1
+                if empty_streak >= 2:
+                    break
+            else:
+                empty_streak = 0
+                all_items.extend(page_new)
+
+            time.sleep(random.uniform(0.4, 0.9) if site.get("fast_fetch") and step > 0 else random.uniform(1.0, 2.0))
 
     return all_items, first_title
 
@@ -211,6 +255,12 @@ def main():
                     )
                 else:
                     print(f"[{site['name']}] Henüz açılamadı (Sayfa: {page_title})")
+            elif len(new_items) > MAX_NOTIFY_PER_SITE:
+                send_telegram(
+                    f"<b>{site['name']} tam tarama güncellendi!</b>\n"
+                    f"Toplam {len(products)} ürün tarandı, {len(new_items)} yeni kayıt sessizce hafızaya eklendi. "
+                    "Bundan sonra gerçekten yeni düşenler tek tek gelecek."
+                )
             else:
                 for item in new_items:
                     send_telegram(
