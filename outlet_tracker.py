@@ -4,7 +4,8 @@ import random
 import time
 import requests
 from urllib.parse import urljoin
-from patchright.sync_api import sync_playwright
+from bs4 import BeautifulSoup
+from seleniumbase import SB
 
 TELEGRAM_TOKEN = os.getenv("TELEGRAM_TOKEN")
 TELEGRAM_CHAT_ID = os.getenv("TELEGRAM_CHAT_ID")
@@ -56,7 +57,30 @@ def save_seen(urls: set):
         json.dump(sorted(urls), f, ensure_ascii=False, indent=2)
 
 
-def scrape_site(page, site: dict) -> tuple[list[dict], str]:
+def is_cloudflare(title: str) -> bool:
+    t = (title or "").lower()
+    return any(k in t for k in ("dakika", "moment", "cloudflare", "attention required", "access denied"))
+
+
+def parse_products(html: str, current_url: str, site_name: str, link_pattern: str, seen_in_site: set) -> list[dict]:
+    soup = BeautifulSoup(html, "html.parser")
+    page_new = []
+    for a in soup.find_all("a", href=True):
+        href = a["href"]
+        if link_pattern not in href:
+            continue
+        full_url = urljoin(current_url, href).split("?")[0]
+        if full_url in seen_in_site:
+            continue
+        title = " ".join((a.get("title") or a.get_text(" ", strip=True) or "").split())
+        if len(title) < 8:
+            continue
+        seen_in_site.add(full_url)
+        page_new.append({"site": site_name, "title": title[:160], "url": full_url})
+    return page_new
+
+
+def scrape_site(sb, site: dict) -> tuple[list[dict], str]:
     all_items = []
     seen_in_site = set()
     first_title = ""
@@ -64,38 +88,35 @@ def scrape_site(page, site: dict) -> tuple[list[dict], str]:
     for page_num in range(1, site["max_pages"] + 1):
         url = site["base_url"] if page_num == 1 else site["page_url"].format(page=page_num)
         try:
-            page.goto(url, wait_until="domcontentloaded", timeout=45000)
-            # İlk sayfada güvenlik kontrolünün geçmesi için biraz daha uzun bekle
-            page.wait_for_timeout(7000 if page_num == 1 else 3000)
+            sb.uc_open_with_reconnect(url, 6 if page_num == 1 else 3)
+            title = sb.get_title()
+
+            # Cloudflare ekranı çıktıysa gerçek fare tıklamasıyla geçmeyi dene
+            if is_cloudflare(title):
+                sb.uc_gui_click_captcha()
+                sb.sleep(5)
+                title = sb.get_title()
+                if is_cloudflare(title):
+                    sb.uc_gui_click_captcha()
+                    sb.sleep(5)
+                    title = sb.get_title()
+
             if page_num == 1:
-                first_title = (page.title() or "").strip()
+                first_title = title
+            if is_cloudflare(title):
+                break
+
+            html = sb.get_page_source()
         except Exception as e:
             if page_num == 1:
                 first_title = f"Hata: {str(e)[:60]}"
             break
 
-        anchors = page.locator(f"a[href*='{site['link_pattern']}']").all()
-        page_new = []
-        for a in anchors:
-            try:
-                href = a.get_attribute("href")
-                if not href:
-                    continue
-                full_url = urljoin(url, href).split("?")[0]
-                if full_url in seen_in_site:
-                    continue
-                title = " ".join((a.get_attribute("title") or a.inner_text() or "").split())
-                if len(title) < 8:
-                    continue
-                seen_in_site.add(full_url)
-                page_new.append({"site": site["name"], "title": title[:160], "url": full_url})
-            except Exception:
-                continue
-
+        page_new = parse_products(html, url, site["name"], site["link_pattern"], seen_in_site)
         if not page_new:
             break
         all_items.extend(page_new)
-        time.sleep(random.uniform(1.2, 2.5))
+        time.sleep(random.uniform(1.0, 2.2))
 
     return all_items, first_title
 
@@ -105,22 +126,10 @@ def main():
     is_first_run = len(seen) == 0
     summary_lines = []
 
-    with sync_playwright() as p:
-        browser = p.chromium.launch(
-            channel="chrome",
-            headless=False,
-            args=["--no-sandbox", "--disable-dev-shm-usage"],
-        )
-        context = browser.new_context(
-            locale="tr-TR",
-            timezone_id="Europe/Istanbul",
-            viewport={"width": 1366, "height": 768},
-        )
-        page = context.new_page()
-
+    with SB(uc=True, xvfb=True, locale_code="tr") as sb:
         for site in SITES:
             try:
-                products, page_title = scrape_site(page, site)
+                products, page_title = scrape_site(sb, site)
                 summary_lines.append(
                     f"• <b>{site['name']}:</b> {len(products)} ürün"
                     + (f" (Sayfa: {page_title[:45]})" if len(products) == 0 else "")
@@ -136,8 +145,6 @@ def main():
                             time.sleep(0.5)
             except Exception as e:
                 summary_lines.append(f"• <b>{site['name']}:</b> Hata ({str(e)[:60]})")
-
-        browser.close()
 
     save_seen(seen)
     if is_first_run:
