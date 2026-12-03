@@ -17,18 +17,24 @@ PRICE_RE = re.compile(r"(?:₺\s*)?(\d{1,3}(?:\.\d{3})*(?:,\d{2})?)\s*(?:TL|₺)
 SITES = [
     {
         "name": "Teknosa",
-        "base_url": "https://www.teknosa.com/outlet",
-        "page_url": "https://www.teknosa.com/outlet?page={page}",
+        "urls": [
+            "https://www.teknosa.com/outlet-cep-telefonu",
+            "https://www.teknosa.com/outlet-laptop-notebook",
+            "https://www.teknosa.com/outlet-gaming-laptop",
+            "https://www.teknosa.com/outlet-bilgisayar-tablet",
+            "https://www.teknosa.com/dyson-outlet",
+        ],
+        "page_sep": "?page=",
         "link_pattern": "-p-",
-        "max_pages": 150,
+        "max_pages": 30,
         "use_cdp": False,
         "fast_fetch": True,
         "start_page_param": 1,
     },
     {
         "name": "Vatan Bilgisayar",
-        "base_url": "https://www.vatanbilgisayar.com/outlet",
-        "page_url": "https://www.vatanbilgisayar.com/outlet/?page={page}",
+        "urls": ["https://www.vatanbilgisayar.com/outlet"],
+        "page_sep": "/?page=",
         "link_pattern": ".html",
         "max_pages": 30,
         "use_cdp": True,
@@ -37,8 +43,8 @@ SITES = [
     },
     {
         "name": "MediaMarkt",
-        "base_url": "https://www.mediamarkt.com.tr/tr/category/outlet-753011.html",
-        "page_url": "https://www.mediamarkt.com.tr/tr/category/outlet-753011.html?page={page}",
+        "urls": ["https://www.mediamarkt.com.tr/tr/category/outlet-753011.html"],
+        "page_sep": "?page=",
         "link_pattern": "/tr/product/",
         "max_pages": 30,
         "use_cdp": False,
@@ -182,52 +188,56 @@ def scrape_site(site: dict) -> tuple[list[dict], str]:
     all_items = []
     seen_in_site = set()
     first_title = ""
-    empty_streak = 0
+    browser_ready = False
 
     with SB(uc=True, xvfb=True, locale_code="tr") as sb:
-        for step in range(site["max_pages"]):
-            if step == 0:
-                url = site["base_url"]
-            else:
-                page_param = site["start_page_param"] + (step - 1)
-                url = site["page_url"].format(page=page_param)
-
-            try:
-                if site.get("use_cdp"):
-                    title, html = pass_cloudflare_cdp(sb, url, first_page=(step == 0))
-                    if step == 0:
-                        first_title = title
-                    if is_cloudflare(title):
-                        break
-                elif step == 0 or not site.get("fast_fetch"):
-                    title = pass_cloudflare(sb, url, first_page=(step == 0))
-                    if step == 0:
-                        first_title = title
-                    if is_cloudflare(title):
-                        break
-                    html = sb.get_page_source()
+        for base_url in site["urls"]:
+            empty_streak = 0
+            for step in range(site["max_pages"]):
+                if step == 0:
+                    url = base_url
                 else:
-                    html = fetch_html_in_browser(sb, url)
-                    if not html or is_cloudflare(html[:1500]):
-                        title = pass_cloudflare(sb, url, first_page=False)
+                    page_param = site["start_page_param"] + (step - 1)
+                    url = f"{base_url}{site['page_sep']}{page_param}"
+
+                try:
+                    if site.get("use_cdp"):
+                        title, html = pass_cloudflare_cdp(sb, url, first_page=(not browser_ready))
+                        if not browser_ready:
+                            first_title = title
+                        browser_ready = True
+                        if is_cloudflare(title):
+                            break
+                    elif not browser_ready or not site.get("fast_fetch"):
+                        title = pass_cloudflare(sb, url, first_page=(not browser_ready))
+                        if not browser_ready:
+                            first_title = title
+                        browser_ready = True
                         if is_cloudflare(title):
                             break
                         html = sb.get_page_source()
-            except Exception as e:
-                if step == 0:
-                    first_title = f"Hata: {str(e)[:60]}"
-                break
-
-            page_new = parse_products(html, url, site["name"], site["link_pattern"], seen_in_site)
-            if not page_new:
-                empty_streak += 1
-                if empty_streak >= 2:
+                    else:
+                        html = fetch_html_in_browser(sb, url)
+                        if not html or is_cloudflare(html[:1500]):
+                            title = pass_cloudflare(sb, url, first_page=False)
+                            if is_cloudflare(title):
+                                break
+                            html = sb.get_page_source()
+                except Exception as e:
+                    if not browser_ready:
+                        first_title = f"Hata: {str(e)[:60]}"
                     break
-            else:
-                empty_streak = 0
-                all_items.extend(page_new)
 
-            time.sleep(random.uniform(0.4, 0.9) if site.get("fast_fetch") and step > 0 else random.uniform(1.0, 2.0))
+                page_new = parse_products(html, url, site["name"], site["link_pattern"], seen_in_site)
+                if not page_new:
+                    empty_streak += 1
+                    if empty_streak >= 2:
+                        break
+                else:
+                    empty_streak = 0
+                    all_items.extend(page_new)
+
+                time.sleep(random.uniform(0.4, 0.9) if site.get("fast_fetch") and browser_ready else random.uniform(1.0, 2.0))
 
     return all_items, first_title
 
@@ -236,7 +246,7 @@ def main():
     seen = load_seen()
 
     for site in SITES:
-        domain = urlparse(site["base_url"]).netloc
+        domain = urlparse(site["urls"][0]).netloc
         is_site_first_run = not any(domain in u for u in seen)
 
         try:
@@ -257,7 +267,7 @@ def main():
                     print(f"[{site['name']}] Henüz açılamadı (Sayfa: {page_title})")
             elif len(new_items) > MAX_NOTIFY_PER_SITE:
                 send_telegram(
-                    f"<b>{site['name']} tam tarama güncellendi!</b>\n"
+                    f"<b>{site['name']} kategori listesi güncellendi!</b>\n"
                     f"Toplam {len(products)} ürün tarandı, {len(new_items)} yeni kayıt sessizce hafızaya eklendi. "
                     "Bundan sonra gerçekten yeni düşenler tek tek gelecek."
                 )
