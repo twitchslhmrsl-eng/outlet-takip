@@ -20,6 +20,7 @@ SITES = [
         "page_url": "https://www.teknosa.com/outlet?page={page}",
         "link_pattern": "-p-",
         "max_pages": 60,
+        "use_cdp": False,
     },
     {
         "name": "Vatan Bilgisayar",
@@ -27,6 +28,7 @@ SITES = [
         "page_url": "https://www.vatanbilgisayar.com/outlet/?page={page}",
         "link_pattern": ".html",
         "max_pages": 30,
+        "use_cdp": True,
     },
     {
         "name": "MediaMarkt",
@@ -34,6 +36,7 @@ SITES = [
         "page_url": "https://www.mediamarkt.com.tr/tr/category/outlet-753011.html?page={page}",
         "link_pattern": "/tr/product/",
         "max_pages": 30,
+        "use_cdp": False,
     },
 ]
 
@@ -80,6 +83,29 @@ def pass_cloudflare(sb, url: str, first_page: bool) -> str:
     return title
 
 
+def pass_cloudflare_cdp(sb, url: str, first_page: bool) -> tuple[str, str]:
+    if first_page:
+        sb.activate_cdp_mode(url)
+        sb.sleep(6)
+    else:
+        sb.cdp.open(url)
+        sb.sleep(3)
+
+    title = sb.cdp.get_title()
+    attempts = 3 if first_page else 1
+    for _ in range(attempts):
+        if not is_cloudflare(title):
+            break
+        try:
+            sb.cdp.gui_click_captcha()
+        except Exception:
+            pass
+        sb.sleep(6)
+        title = sb.cdp.get_title()
+
+    return title, sb.cdp.get_page_source()
+
+
 def extract_price(anchor, link_pattern: str) -> str:
     node = anchor
     for _ in range(5):
@@ -96,7 +122,6 @@ def extract_price(anchor, link_pattern: str) -> str:
         node = parent
 
     text = node.get_text(" ", strip=True)
-    # Taksit tutarlarını ("ayda X TL", "3 x X TL") temizle
     cleaned = re.sub(
         r"(?:ayda|\d+\s*[x×])\s*(?:₺\s*)?\d[\d.,]*\s*(?:TL|₺)",
         "",
@@ -139,12 +164,16 @@ def scrape_site(site: dict) -> tuple[list[dict], str]:
         for page_num in range(1, site["max_pages"] + 1):
             url = site["base_url"] if page_num == 1 else site["page_url"].format(page=page_num)
             try:
-                title = pass_cloudflare(sb, url, first_page=(page_num == 1))
+                if site.get("use_cdp"):
+                    title, html = pass_cloudflare_cdp(sb, url, first_page=(page_num == 1))
+                else:
+                    title = pass_cloudflare(sb, url, first_page=(page_num == 1))
+                    html = sb.get_page_source() if not is_cloudflare(title) else ""
+
                 if page_num == 1:
                     first_title = title
                 if is_cloudflare(title):
                     break
-                html = sb.get_page_source()
             except Exception as e:
                 if page_num == 1:
                     first_title = f"Hata: {str(e)[:60]}"
