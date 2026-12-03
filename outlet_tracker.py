@@ -3,7 +3,7 @@ import os
 import random
 import time
 import requests
-from urllib.parse import urljoin
+from urllib.parse import urljoin, urlparse
 from bs4 import BeautifulSoup
 from seleniumbase import SB
 
@@ -62,6 +62,22 @@ def is_cloudflare(title: str) -> bool:
     return any(k in t for k in ("dakika", "moment", "cloudflare", "attention required", "access denied"))
 
 
+def pass_cloudflare(sb, url: str, first_page: bool) -> str:
+    sb.uc_open_with_reconnect(url, 8 if first_page else 3)
+    title = sb.get_title()
+    attempts = 3 if first_page else 1
+    for _ in range(attempts):
+        if not is_cloudflare(title):
+            break
+        try:
+            sb.uc_gui_click_captcha()
+        except Exception:
+            pass
+        sb.sleep(6)
+        title = sb.get_title()
+    return title
+
+
 def parse_products(html: str, current_url: str, site_name: str, link_pattern: str, seen_in_site: set) -> list[dict]:
     soup = BeautifulSoup(html, "html.parser")
     page_new = []
@@ -80,79 +96,70 @@ def parse_products(html: str, current_url: str, site_name: str, link_pattern: st
     return page_new
 
 
-def scrape_site(sb, site: dict) -> tuple[list[dict], str]:
+def scrape_site(site: dict) -> tuple[list[dict], str]:
     all_items = []
     seen_in_site = set()
     first_title = ""
 
-    for page_num in range(1, site["max_pages"] + 1):
-        url = site["base_url"] if page_num == 1 else site["page_url"].format(page=page_num)
-        try:
-            sb.uc_open_with_reconnect(url, 6 if page_num == 1 else 3)
-            title = sb.get_title()
-
-            # Cloudflare ekranı çıktıysa gerçek fare tıklamasıyla geçmeyi dene
-            if is_cloudflare(title):
-                sb.uc_gui_click_captcha()
-                sb.sleep(5)
-                title = sb.get_title()
+    # Her site için temiz bir tarayıcı oturumu aç
+    with SB(uc=True, xvfb=True, locale_code="tr") as sb:
+        for page_num in range(1, site["max_pages"] + 1):
+            url = site["base_url"] if page_num == 1 else site["page_url"].format(page=page_num)
+            try:
+                title = pass_cloudflare(sb, url, first_page=(page_num == 1))
+                if page_num == 1:
+                    first_title = title
                 if is_cloudflare(title):
-                    sb.uc_gui_click_captcha()
-                    sb.sleep(5)
-                    title = sb.get_title()
-
-            if page_num == 1:
-                first_title = title
-            if is_cloudflare(title):
+                    break
+                html = sb.get_page_source()
+            except Exception as e:
+                if page_num == 1:
+                    first_title = f"Hata: {str(e)[:60]}"
                 break
 
-            html = sb.get_page_source()
-        except Exception as e:
-            if page_num == 1:
-                first_title = f"Hata: {str(e)[:60]}"
-            break
-
-        page_new = parse_products(html, url, site["name"], site["link_pattern"], seen_in_site)
-        if not page_new:
-            break
-        all_items.extend(page_new)
-        time.sleep(random.uniform(1.0, 2.2))
+            page_new = parse_products(html, url, site["name"], site["link_pattern"], seen_in_site)
+            if not page_new:
+                break
+            all_items.extend(page_new)
+            time.sleep(random.uniform(1.0, 2.2))
 
     return all_items, first_title
 
 
 def main():
     seen = load_seen()
-    is_first_run = len(seen) == 0
-    summary_lines = []
 
-    with SB(uc=True, xvfb=True, locale_code="tr") as sb:
-        for site in SITES:
-            try:
-                products, page_title = scrape_site(sb, site)
-                summary_lines.append(
-                    f"• <b>{site['name']}:</b> {len(products)} ürün"
-                    + (f" (Sayfa: {page_title[:45]})" if len(products) == 0 else "")
-                )
-                for item in products:
-                    if item["url"] not in seen:
-                        seen.add(item["url"])
-                        if not is_first_run:
-                            send_telegram(
-                                f"<b>Yeni Outlet Ürünü ({item['site']})</b>\n"
-                                f"{item['title']}\n{item['url']}"
-                            )
-                            time.sleep(0.5)
-            except Exception as e:
-                summary_lines.append(f"• <b>{site['name']}:</b> Hata ({str(e)[:60]})")
+    for site in SITES:
+        domain = urlparse(site["base_url"]).netloc
+        is_site_first_run = not any(domain in u for u in seen)
+
+        try:
+            products, page_title = scrape_site(site)
+            new_items = []
+            for item in products:
+                if item["url"] not in seen:
+                    seen.add(item["url"])
+                    new_items.append(item)
+
+            if is_site_first_run:
+                if len(products) > 0:
+                    send_telegram(
+                        f"<b>{site['name']} aktifleşti!</b> {len(products)} mevcut ürün kaydedildi; "
+                        "bundan sonra yeni ürün düştükçe bildirim gelecek."
+                    )
+                else:
+                    print(f"[{site['name']}] Henüz açılamadı (Sayfa: {page_title})")
+            else:
+                for item in new_items:
+                    send_telegram(
+                        f"<b>Yeni Outlet Ürünü ({item['site']})</b>\n"
+                        f"{item['title']}\n{item['url']}"
+                    )
+                    time.sleep(0.5)
+        except Exception as e:
+            print(f"[{site['name']}] Hata: {e}")
 
     save_seen(seen)
-    if is_first_run:
-        send_telegram(
-            "<b>İlk Tarama Özeti:</b>\n"
-            + "\n".join(summary_lines)
-            + f"\n\nToplam kayıt: {len(seen)} ürün"
-        )
 
 
 if __name__ == "__main__":
