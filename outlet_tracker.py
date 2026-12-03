@@ -1,6 +1,7 @@
 import json
 import os
 import random
+import re
 import time
 import requests
 from urllib.parse import urljoin, urlparse
@@ -10,6 +11,7 @@ from seleniumbase import SB
 TELEGRAM_TOKEN = os.getenv("TELEGRAM_TOKEN")
 TELEGRAM_CHAT_ID = os.getenv("TELEGRAM_CHAT_ID")
 DATA_FILE = "seen.json"
+PRICE_RE = re.compile(r"(?:₺\s*)?(\d{1,3}(?:\.\d{3})*(?:,\d{2})?)\s*(?:TL|₺)")
 
 SITES = [
     {
@@ -78,6 +80,35 @@ def pass_cloudflare(sb, url: str, first_page: bool) -> str:
     return title
 
 
+def extract_price(anchor, link_pattern: str) -> str:
+    node = anchor
+    for _ in range(5):
+        parent = node.parent
+        if not parent or parent.name in ("body", "html", "[document]"):
+            break
+        unique_links = {
+            x["href"].split("?")[0]
+            for x in parent.find_all("a", href=True)
+            if link_pattern in x["href"]
+        }
+        if len(unique_links) > 1:
+            break
+        node = parent
+
+    text = node.get_text(" ", strip=True)
+    # Taksit tutarlarını ("ayda X TL", "3 x X TL") temizle
+    cleaned = re.sub(
+        r"(?:ayda|\d+\s*[x×])\s*(?:₺\s*)?\d[\d.,]*\s*(?:TL|₺)",
+        "",
+        text,
+        flags=re.IGNORECASE,
+    )
+    matches = PRICE_RE.findall(cleaned)
+    if matches:
+        return f"{matches[-1]} TL"
+    return "Belirtilmedi"
+
+
 def parse_products(html: str, current_url: str, site_name: str, link_pattern: str, seen_in_site: set) -> list[dict]:
     soup = BeautifulSoup(html, "html.parser")
     page_new = []
@@ -92,7 +123,10 @@ def parse_products(html: str, current_url: str, site_name: str, link_pattern: st
         if len(title) < 8:
             continue
         seen_in_site.add(full_url)
-        page_new.append({"site": site_name, "title": title[:160], "url": full_url})
+        price = extract_price(a, link_pattern)
+        page_new.append(
+            {"site": site_name, "title": title[:160], "price": price, "url": full_url}
+        )
     return page_new
 
 
@@ -101,7 +135,6 @@ def scrape_site(site: dict) -> tuple[list[dict], str]:
     seen_in_site = set()
     first_title = ""
 
-    # Her site için temiz bir tarayıcı oturumu aç
     with SB(uc=True, xvfb=True, locale_code="tr") as sb:
         for page_num in range(1, site["max_pages"] + 1):
             url = site["base_url"] if page_num == 1 else site["page_url"].format(page=page_num)
@@ -145,7 +178,7 @@ def main():
                 if len(products) > 0:
                     send_telegram(
                         f"<b>{site['name']} aktifleşti!</b> {len(products)} mevcut ürün kaydedildi; "
-                        "bundan sonra yeni ürün düştükçe bildirim gelecek."
+                        "bundan sonra yeni ürün düştükçe fiyatıyla birlikte bildirim gelecek."
                     )
                 else:
                     print(f"[{site['name']}] Henüz açılamadı (Sayfa: {page_title})")
@@ -153,7 +186,9 @@ def main():
                 for item in new_items:
                     send_telegram(
                         f"<b>Yeni Outlet Ürünü ({item['site']})</b>\n"
-                        f"{item['title']}\n{item['url']}"
+                        f"{item['title']}\n"
+                        f"<b>Fiyat:</b> {item['price']}\n"
+                        f"{item['url']}"
                     )
                     time.sleep(0.5)
         except Exception as e:
