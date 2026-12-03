@@ -4,7 +4,7 @@ import random
 import time
 import requests
 from urllib.parse import urljoin
-from playwright.sync_api import sync_playwright
+from patchright.sync_api import sync_playwright
 
 TELEGRAM_TOKEN = os.getenv("TELEGRAM_TOKEN")
 TELEGRAM_CHAT_ID = os.getenv("TELEGRAM_CHAT_ID")
@@ -16,21 +16,21 @@ SITES = [
         "base_url": "https://www.teknosa.com/outlet",
         "page_url": "https://www.teknosa.com/outlet?page={page}",
         "link_pattern": "-p-",
-        "max_pages": 120,
+        "max_pages": 60,
     },
     {
         "name": "Vatan Bilgisayar",
         "base_url": "https://www.vatanbilgisayar.com/outlet",
         "page_url": "https://www.vatanbilgisayar.com/outlet/?page={page}",
         "link_pattern": ".html",
-        "max_pages": 50,
+        "max_pages": 30,
     },
     {
         "name": "MediaMarkt",
         "base_url": "https://www.mediamarkt.com.tr/tr/category/outlet-753011.html",
         "page_url": "https://www.mediamarkt.com.tr/tr/category/outlet-753011.html?page={page}",
         "link_pattern": "/tr/product/",
-        "max_pages": 50,
+        "max_pages": 30,
     },
 ]
 
@@ -56,16 +56,22 @@ def save_seen(urls: set):
         json.dump(sorted(urls), f, ensure_ascii=False, indent=2)
 
 
-def scrape_site(page, site: dict) -> list[dict]:
+def scrape_site(page, site: dict) -> tuple[list[dict], str]:
     all_items = []
     seen_in_site = set()
+    first_title = ""
 
     for page_num in range(1, site["max_pages"] + 1):
         url = site["base_url"] if page_num == 1 else site["page_url"].format(page=page_num)
         try:
             page.goto(url, wait_until="domcontentloaded", timeout=45000)
-            page.wait_for_timeout(2500)
-        except Exception:
+            # İlk sayfada güvenlik kontrolünün geçmesi için biraz daha uzun bekle
+            page.wait_for_timeout(7000 if page_num == 1 else 3000)
+            if page_num == 1:
+                first_title = (page.title() or "").strip()
+        except Exception as e:
+            if page_num == 1:
+                first_title = f"Hata: {str(e)[:60]}"
             break
 
         anchors = page.locator(f"a[href*='{site['link_pattern']}']").all()
@@ -89,39 +95,36 @@ def scrape_site(page, site: dict) -> list[dict]:
         if not page_new:
             break
         all_items.extend(page_new)
-        time.sleep(random.uniform(1.0, 2.0))
+        time.sleep(random.uniform(1.2, 2.5))
 
-    return all_items
+    return all_items, first_title
 
 
 def main():
     seen = load_seen()
     is_first_run = len(seen) == 0
+    summary_lines = []
 
     with sync_playwright() as p:
         browser = p.chromium.launch(
-            headless=True,
-            args=["--disable-blink-features=AutomationControlled", "--no-sandbox"],
+            channel="chrome",
+            headless=False,
+            args=["--no-sandbox", "--disable-dev-shm-usage"],
         )
         context = browser.new_context(
             locale="tr-TR",
             timezone_id="Europe/Istanbul",
-            user_agent=(
-                "Mozilla/5.0 (Windows NT 10.0; Win64; x64) "
-                "AppleWebKit/537.36 (KHTML, like Gecko) Chrome/131.0.0.0 Safari/537.36"
-            ),
-        )
-        context.route(
-            "**/*",
-            lambda r: r.abort()
-            if r.request.resource_type in ("image", "media", "font", "stylesheet")
-            else r.continue_(),
+            viewport={"width": 1366, "height": 768},
         )
         page = context.new_page()
 
         for site in SITES:
             try:
-                products = scrape_site(page, site)
+                products, page_title = scrape_site(page, site)
+                summary_lines.append(
+                    f"• <b>{site['name']}:</b> {len(products)} ürün"
+                    + (f" (Sayfa: {page_title[:45]})" if len(products) == 0 else "")
+                )
                 for item in products:
                     if item["url"] not in seen:
                         seen.add(item["url"])
@@ -132,15 +135,16 @@ def main():
                             )
                             time.sleep(0.5)
             except Exception as e:
-                print(f"[{site['name']}] Hata: {e}")
+                summary_lines.append(f"• <b>{site['name']}:</b> Hata ({str(e)[:60]})")
 
         browser.close()
 
     save_seen(seen)
     if is_first_run:
         send_telegram(
-            f"Kurulum başarılı! Şu anki {len(seen)} mevcut ürün kaydedildi. "
-            "Bundan sonra yeni ürün düştükçe bildirim gelecek."
+            "<b>İlk Tarama Özeti:</b>\n"
+            + "\n".join(summary_lines)
+            + f"\n\nToplam kayıt: {len(seen)} ürün"
         )
 
 
