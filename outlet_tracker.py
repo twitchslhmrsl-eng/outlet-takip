@@ -4,7 +4,7 @@ import random
 import re
 import time
 import requests
-from urllib.parse import urljoin, urlparse
+from urllib.parse import quote_plus, urljoin, urlparse
 from bs4 import BeautifulSoup
 from seleniumbase import SB
 
@@ -163,6 +163,46 @@ def extract_price(anchor, link_pattern: str) -> str:
     return "Belirtilmedi"
 
 
+def clean_query(title: str) -> str:
+    q = re.sub(r"\((?:outlet|teşhir|teshir)[^)]*\)", "", title, flags=re.IGNORECASE)
+    q = re.sub(r"\b(?:outlet|teşhir|teshir)\b", "", q, flags=re.IGNORECASE)
+    q = re.sub(r"[^a-zA-Z0-9çğıöşüÇĞİÖŞÜ\s/\-+]", " ", q)
+    return " ".join(q.split()[:6]).strip()
+
+
+def enrich_with_akakce(items: list[dict]):
+    if not items:
+        return
+    try:
+        with SB(uc=True, xvfb=True, locale_code="tr") as sb:
+            for idx, item in enumerate(items):
+                query = clean_query(item["title"])
+                search_url = f"https://www.akakce.com/arama/?q={quote_plus(query)}"
+                item["akakce_url"] = search_url
+                item["new_price"] = ""
+
+                if not query:
+                    continue
+                try:
+                    title = pass_cloudflare(sb, search_url, first_page=(idx == 0))
+                    if is_cloudflare(title):
+                        continue
+                    soup = BeautifulSoup(sb.get_page_source(), "html.parser")
+                    price_el = soup.select_one("span.pt_v8, span.pt_v9, ul#CPL li span[class*='pt_']")
+                    if price_el:
+                        m = PRICE_RE.search(price_el.get_text(" ", strip=True))
+                        if m:
+                            item["new_price"] = f"{m.group(1)} TL"
+                except Exception:
+                    continue
+                time.sleep(random.uniform(1.0, 1.8))
+    except Exception:
+        for item in items:
+            if "akakce_url" not in item:
+                item["akakce_url"] = f"https://www.akakce.com/arama/?q={quote_plus(clean_query(item['title']))}"
+                item["new_price"] = ""
+
+
 def parse_products(html: str, current_url: str, site_name: str, link_pattern: str, seen_in_site: set) -> list[dict]:
     soup = BeautifulSoup(html, "html.parser")
     page_new = []
@@ -244,6 +284,7 @@ def scrape_site(site: dict) -> tuple[list[dict], str]:
 
 def main():
     seen = load_seen()
+    to_notify = []
 
     for site in SITES:
         domain = urlparse(site["urls"][0]).netloc
@@ -272,16 +313,27 @@ def main():
                     "Bundan sonra gerçekten yeni düşenler tek tek gelecek."
                 )
             else:
-                for item in new_items:
-                    send_telegram(
-                        f"<b>Yeni Outlet Ürünü ({item['site']})</b>\n"
-                        f"{item['title']}\n"
-                        f"<b>Fiyat:</b> {item['price']}\n"
-                        f"{item['url']}"
-                    )
-                    time.sleep(0.5)
+                to_notify.extend(new_items)
         except Exception as e:
             print(f"[{site['name']}] Hata: {e}")
+
+    if to_notify:
+        enrich_with_akakce(to_notify)
+        for item in to_notify:
+            akakce_line = (
+                f"<b>Sıfır En Ucuz (Akakçe):</b> {item['new_price']}\n"
+                if item.get("new_price")
+                else ""
+            )
+            send_telegram(
+                f"<b>Yeni Outlet Ürünü ({item['site']})</b>\n"
+                f"{item['title']}\n"
+                f"<b>Outlet Fiyatı:</b> {item['price']}\n"
+                f"{akakce_line}"
+                f"{item['url']}\n"
+                f"<a href=\"{item['akakce_url']}\">Akakçe'de Sıfır Fiyatını Gör</a>"
+            )
+            time.sleep(0.5)
 
     save_seen(seen)
 
