@@ -12,7 +12,10 @@ TELEGRAM_TOKEN = os.getenv("TELEGRAM_TOKEN")
 TELEGRAM_CHAT_ID = os.getenv("TELEGRAM_CHAT_ID")
 DATA_FILE = "seen.json"
 MAX_NOTIFY_PER_SITE = 25
-PRICE_RE = re.compile(r"(?:₺\s*)?(\d{1,3}(?:\.\d{3})*(?:,\d{2})?)\s*(?:TL|₺)")
+
+# Virgül sonrası veya kuruş kısmını ("00 TL") tek başına yakalamayan fiyat deseni
+PRICE_RE = re.compile(r"(?<!,)\b(\d{1,3}(?:\.\d{3})*(?:,\d{1,2})?)\s*(?:TL|₺)")
+MM_DASH_PRICE_RE = re.compile(r"\b(\d{1,3}(?:\.\d{3})+)\s*,-")
 
 SITES = [
     {
@@ -26,6 +29,7 @@ SITES = [
         ],
         "page_sep": "?page=",
         "link_pattern": "-p-",
+        "must_end_with": "",
         "max_pages": 30,
         "use_cdp": False,
         "fast_fetch": True,
@@ -35,7 +39,8 @@ SITES = [
         "name": "Vatan Bilgisayar",
         "urls": ["https://www.vatanbilgisayar.com/outlet"],
         "page_sep": "/?page=",
-        "link_pattern": ".html",
+        "link_pattern": "/outlet/",
+        "must_end_with": ".html",
         "max_pages": 30,
         "use_cdp": True,
         "fast_fetch": False,
@@ -46,6 +51,7 @@ SITES = [
         "urls": ["https://www.mediamarkt.com.tr/tr/category/outlet-753011.html"],
         "page_sep": "?page=",
         "link_pattern": "/tr/product/",
+        "must_end_with": ".html",
         "max_pages": 30,
         "use_cdp": False,
         "fast_fetch": False,
@@ -54,10 +60,26 @@ SITES = [
 ]
 
 
-def send_telegram(message: str):
-    url = f"https://api.telegram.org/bot{TELEGRAM_TOKEN}/sendMessage"
+def send_telegram(message: str, image_url: str = ""):
+    if image_url:
+        try:
+            resp = requests.post(
+                f"https://api.telegram.org/bot{TELEGRAM_TOKEN}/sendPhoto",
+                json={
+                    "chat_id": TELEGRAM_CHAT_ID,
+                    "photo": image_url,
+                    "caption": message[:1024],
+                    "parse_mode": "HTML",
+                },
+                timeout=15,
+            )
+            if resp.ok:
+                return
+        except Exception:
+            pass
+
     requests.post(
-        url,
+        f"https://api.telegram.org/bot{TELEGRAM_TOKEN}/sendMessage",
         json={"chat_id": TELEGRAM_CHAT_ID, "text": message, "parse_mode": "HTML"},
         timeout=15,
     )
@@ -135,9 +157,9 @@ def fetch_html_in_browser(sb, url: str) -> str:
     )
 
 
-def extract_price(anchor, link_pattern: str) -> str:
+def find_product_card(anchor, link_pattern: str):
     node = anchor
-    for _ in range(5):
+    for _ in range(6):
         parent = node.parent
         if not parent or parent.name in ("body", "html", "[document]"):
             break
@@ -149,8 +171,18 @@ def extract_price(anchor, link_pattern: str) -> str:
         if len(unique_links) > 1:
             break
         node = parent
+    return node
 
-    text = node.get_text(" ", strip=True)
+
+def normalize_price_text(text: str) -> str:
+    # Ayrı etiketlerde duran virgül ve kuruşları birleştir ("29.499 , 00 TL" -> "29.499,00 TL")
+    t = re.sub(r"\s*,\s*", ",", text)
+    t = re.sub(r"\s*\.\s*(?=\d{3})", ".", t)
+    return t
+
+
+def extract_price(card) -> str:
+    text = normalize_price_text(card.get_text(" ", strip=True))
     cleaned = re.sub(
         r"(?:ayda|\d+\s*[x×])\s*(?:₺\s*)?\d[\d.,]*\s*(?:TL|₺)",
         "",
@@ -160,14 +192,47 @@ def extract_price(anchor, link_pattern: str) -> str:
     matches = PRICE_RE.findall(cleaned)
     if matches:
         return f"{matches[-1]} TL"
+    dash_matches = MM_DASH_PRICE_RE.findall(cleaned)
+    if dash_matches:
+        return f"{dash_matches[-1]} TL"
     return "Belirtilmedi"
 
 
+def extract_image(card, current_url: str) -> str:
+    for img in card.find_all("img"):
+        src = (
+            img.get("data-src")
+            or img.get("data-original")
+            or img.get("data-lazy")
+            or img.get("src")
+            or ""
+        )
+        if not src and img.get("srcset"):
+            src = img["srcset"].split(",")[0].strip().split(" ")[0]
+        if not src or src.startswith("data:") or any(k in src.lower() for k in ("placeholder", "loading", "blank", "icon", "logo")):
+            continue
+        return urljoin(current_url, src)
+    return ""
+
+
 def clean_query(title: str) -> str:
+    # (OUTLET), (TEŞHİR) vb. parantezleri ve kelimeleri temizle
     q = re.sub(r"\((?:outlet|teşhir|teshir)[^)]*\)", "", title, flags=re.IGNORECASE)
     q = re.sub(r"\b(?:outlet|teşhir|teshir)\b", "", q, flags=re.IGNORECASE)
-    q = re.sub(r"[^a-zA-Z0-9çğıöşüÇĞİÖŞÜ\s/\-+]", " ", q)
-    return " ".join(q.split()[:6]).strip()
+    # MU8F2TU/A, HX7108/03, GEBM12302W, X1504MA-BQ1256W gibi üretici/stok kodlarını temizle
+    # (Ancak 16GB, 256GB, 5G, 65, V15S, S26, 4K gibi özellik ifadelerini koru)
+    words = []
+    for w in q.split():
+        clean_w = w.strip(",.;:()[]{}")
+        if not clean_w:
+            continue
+        if "/" in clean_w and any(c.isdigit() for c in clean_w) and not re.match(r"^\d+/\d+$", clean_w):
+            continue
+        if len(clean_w) >= 7 and any(c.isalpha() for c in clean_w) and any(c.isdigit() for c in clean_w):
+            if not re.match(r"^\d+(?:GB|TB|MB|HZ|MM|CM|W|MAH|INCH)$", clean_w, re.IGNORECASE):
+                continue
+        words.append(clean_w)
+    return " ".join(words[:6]).strip()
 
 
 def enrich_with_akakce(items: list[dict]):
@@ -188,9 +253,10 @@ def enrich_with_akakce(items: list[dict]):
                     if is_cloudflare(title):
                         continue
                     soup = BeautifulSoup(sb.get_page_source(), "html.parser")
-                    price_el = soup.select_one("span.pt_v8, span.pt_v9, ul#CPL li span[class*='pt_']")
+                    price_el = soup.select_one("ul#CPL li span.pt_v8, ul#CPL li span.pt_v9, span.pt_v8, span.pt_v9")
                     if price_el:
-                        m = PRICE_RE.search(price_el.get_text(" ", strip=True))
+                        raw_price = normalize_price_text(price_el.get_text("", strip=True))
+                        m = PRICE_RE.search(raw_price)
                         if m:
                             item["new_price"] = f"{m.group(1)} TL"
                 except Exception:
@@ -203,23 +269,38 @@ def enrich_with_akakce(items: list[dict]):
                 item["new_price"] = ""
 
 
-def parse_products(html: str, current_url: str, site_name: str, link_pattern: str, seen_in_site: set) -> list[dict]:
+def parse_products(html: str, current_url: str, site: dict, seen_in_site: set) -> list[dict]:
     soup = BeautifulSoup(html, "html.parser")
     page_new = []
+    link_pattern = site["link_pattern"]
+    must_end = site.get("must_end_with", "")
+
     for a in soup.find_all("a", href=True):
         href = a["href"]
         if link_pattern not in href:
             continue
         full_url = urljoin(current_url, href).split("?")[0]
+        if must_end and not full_url.endswith(must_end):
+            continue
         if full_url in seen_in_site:
             continue
+
         title = " ".join((a.get("title") or a.get_text(" ", strip=True) or "").split())
         if len(title) < 8:
             continue
+
         seen_in_site.add(full_url)
-        price = extract_price(a, link_pattern)
+        card = find_product_card(a, link_pattern)
+        price = extract_price(card)
+        image_url = extract_image(card, current_url)
         page_new.append(
-            {"site": site_name, "title": title[:160], "price": price, "url": full_url}
+            {
+                "site": site["name"],
+                "title": title[:160],
+                "price": price,
+                "image_url": image_url,
+                "url": full_url,
+            }
         )
     return page_new
 
@@ -268,7 +349,7 @@ def scrape_site(site: dict) -> tuple[list[dict], str]:
                         first_title = f"Hata: {str(e)[:60]}"
                     break
 
-                page_new = parse_products(html, url, site["name"], site["link_pattern"], seen_in_site)
+                page_new = parse_products(html, url, site, seen_in_site)
                 if not page_new:
                     empty_streak += 1
                     if empty_streak >= 2:
@@ -325,7 +406,7 @@ def main():
                 if item.get("new_price")
                 else ""
             )
-            send_telegram(
+            msg = (
                 f"<b>Yeni Outlet Ürünü ({item['site']})</b>\n"
                 f"{item['title']}\n"
                 f"<b>Outlet Fiyatı:</b> {item['price']}\n"
@@ -333,6 +414,7 @@ def main():
                 f"{item['url']}\n"
                 f"<a href=\"{item['akakce_url']}\">Akakçe'de Sıfır Fiyatını Gör</a>"
             )
+            send_telegram(msg, item.get("image_url", ""))
             time.sleep(0.5)
 
     save_seen(seen)
