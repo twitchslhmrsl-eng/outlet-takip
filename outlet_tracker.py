@@ -39,6 +39,19 @@ TARGETS = [
         "start_page_param": 1,
     },
     {
+        "name": "Teknosa",
+        "mode": "outlet",
+        "urls": ["https://www.teknosa.com/outlet-ipl-lazer-epilasyon"],
+        "title_keywords": ["braun", "philips", "lumea"],
+        "page_sep": "?page=",
+        "link_pattern": "-p-",
+        "must_end_with": "",
+        "max_pages": 10,
+        "use_cdp": False,
+        "fast_fetch": True,
+        "start_page_param": 1,
+    },
+    {
         "name": "Vatan Bilgisayar",
         "mode": "outlet",
         "urls": ["https://www.vatanbilgisayar.com/outlet"],
@@ -62,7 +75,7 @@ TARGETS = [
         "fast_fetch": False,
         "start_page_param": 2,
     },
-    # --- NORMAL ÜRÜN %25+ İNDİRİM TAKİBİ (Telefon, TV, Dyson, Logitech) ---
+    # --- NORMAL ÜRÜN %25+ İNDİRİM TAKİBİ (Telefon, TV, Dyson, Logitech + Braun IPL & Philips Lumea) ---
     {
         "name": "Teknosa",
         "mode": "price_drop",
@@ -71,6 +84,8 @@ TARGETS = [
             "https://www.teknosa.com/televizyon-c-101001",
             "https://www.teknosa.com/dyson",
             "https://www.teknosa.com/logitech-b-2339",
+            "https://www.teknosa.com/braun-ipl-lazer-epilasyon-bc-118002002",
+            "https://www.teknosa.com/philips-ipl-lazer-epilasyon-bc-118002002",
         ],
         "page_sep": "?page=",
         "link_pattern": "-p-",
@@ -98,6 +113,19 @@ TARGETS = [
         "start_page_param": 2,
     },
     {
+        "name": "Vatan Bilgisayar",
+        "mode": "price_drop",
+        "urls": ["https://www.vatanbilgisayar.com/ipl-lazer-epilasyon-cihazlari/"],
+        "title_keywords": ["braun", "philips", "lumea"],
+        "page_sep": "?page=",
+        "link_pattern": ".html",
+        "must_end_with": ".html",
+        "max_pages": 3,
+        "use_cdp": True,
+        "fast_fetch": False,
+        "start_page_param": 2,
+    },
+    {
         "name": "MediaMarkt",
         "mode": "price_drop",
         "urls": [
@@ -110,6 +138,19 @@ TARGETS = [
         "link_pattern": "/tr/product/",
         "must_end_with": ".html",
         "max_pages": 4,
+        "use_cdp": False,
+        "fast_fetch": False,
+        "start_page_param": 2,
+    },
+    {
+        "name": "MediaMarkt",
+        "mode": "price_drop",
+        "urls": ["https://www.mediamarkt.com.tr/tr/category/ipl-lazer-epilasyon-cihazi-582509.html"],
+        "title_keywords": ["braun", "philips", "lumea"],
+        "page_sep": "?page=",
+        "link_pattern": "/tr/product/",
+        "must_end_with": ".html",
+        "max_pages": 3,
         "use_cdp": False,
         "fast_fetch": False,
         "start_page_param": 2,
@@ -182,7 +223,6 @@ def load_state() -> dict:
         return {"seen_outlet": set(), "prices": {}}
     with open(DATA_FILE, "r", encoding="utf-8") as f:
         data = json.load(f)
-    # Eski liste formatını otomatik yeni yapıya dönüştür
     if isinstance(data, list):
         return {"seen_outlet": set(data), "prices": {}}
     return {
@@ -411,6 +451,7 @@ def parse_products(html: str, current_url: str, target: dict, seen_in_target: se
     page_new = []
     link_pattern = target["link_pattern"]
     must_end = target.get("must_end_with", "")
+    title_keywords = [k.lower() for k in target.get("title_keywords", [])]
 
     for a in soup.find_all("a", href=True):
         href = a["href"]
@@ -426,10 +467,11 @@ def parse_products(html: str, current_url: str, target: dict, seen_in_target: se
         title = clean_title(raw_title)
         if len(title) < 8:
             continue
+        if title_keywords and not any(k in title.lower() for k in title_keywords):
+            continue
 
         card = find_product_card(a, link_pattern)
         price_str, price_num = extract_price(card)
-        # Menü/footer linklerini elemek için normal ürünlerde fiyat zorunlu
         if price_num is None and target["mode"] == "price_drop":
             continue
 
@@ -554,7 +596,6 @@ def main():
             else:
                 to_notify.extend(new_outlets)
         else:
-            # Normal ürünlerde %25+ fiyat düşüşü takibi
             for item in products:
                 url = item["url"]
                 price_num = item["price_num"]
