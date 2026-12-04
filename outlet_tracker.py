@@ -14,146 +14,140 @@ DATA_FILE = "seen.json"
 MAX_NOTIFY_PER_SITE = 25
 DROP_THRESHOLD = 0.25  # %25 ve üzeri indirim
 
-# En az 3 haneli veya binlik noktalı gerçek fiyatları yakalar ("00 TL" asla yakalanmaz)
 PRICE_RE = re.compile(r"(?<!,)\b(\d{1,3}(?:\.\d{3})+|\d{3,})(?:,(\d{1,2}))?\s*(?:TL|₺)")
 DASH_PRICE_RE = re.compile(r"(?:₺\s*)?\b(\d{1,3}(?:\.\d{3})+|\d{3,})\s*,\s*[–-]")
 
-TARGETS = [
-    # --- OUTLET TAKİBİ (Yeni ürün + %25 fiyat düşüşü) ---
+SITE_GROUPS = [
     {
         "name": "Teknosa",
-        "mode": "outlet",
-        "urls": [
-            "https://www.teknosa.com/outlet-cep-telefonu",
-            "https://www.teknosa.com/outlet-laptop-notebook",
-            "https://www.teknosa.com/outlet-gaming-laptop",
-            "https://www.teknosa.com/outlet-bilgisayar-tablet",
-            "https://www.teknosa.com/dyson-outlet",
+        "domain": "www.teknosa.com",
+        "use_cdp": False,
+        "fast_fetch": True,
+        "tasks": [
+            {
+                "mode": "outlet",
+                "urls": [
+                    "https://www.teknosa.com/outlet-cep-telefonu",
+                    "https://www.teknosa.com/outlet-laptop-notebook",
+                    "https://www.teknosa.com/outlet-gaming-laptop",
+                    "https://www.teknosa.com/outlet-bilgisayar-tablet",
+                    "https://www.teknosa.com/dyson-outlet",
+                ],
+                "page_sep": "?page=",
+                "link_pattern": "-p-",
+                "must_end_with": "",
+                "max_pages": 15,
+                "start_page_param": 1,
+            },
+            {
+                "mode": "outlet",
+                "urls": ["https://www.teknosa.com/outlet-ipl-lazer-epilasyon"],
+                "title_keywords": ["braun", "philips", "lumea"],
+                "page_sep": "?page=",
+                "link_pattern": "-p-",
+                "must_end_with": "",
+                "max_pages": 5,
+                "start_page_param": 1,
+            },
+            {
+                "mode": "price_drop",
+                "urls": [
+                    "https://www.teknosa.com/cep-telefonu-c-100001",
+                    "https://www.teknosa.com/televizyon-c-101001",
+                    "https://www.teknosa.com/dyson",
+                    "https://www.teknosa.com/logitech-b-2339",
+                    "https://www.teknosa.com/braun-ipl-lazer-epilasyon-bc-118002002",
+                    "https://www.teknosa.com/philips-ipl-lazer-epilasyon-bc-118002002",
+                ],
+                "page_sep": "?page=",
+                "link_pattern": "-p-",
+                "must_end_with": "",
+                "max_pages": 3,
+                "start_page_param": 1,
+            },
         ],
-        "page_sep": "?page=",
-        "link_pattern": "-p-",
-        "must_end_with": "",
-        "max_pages": 20,
-        "use_cdp": False,
-        "fast_fetch": True,
-        "start_page_param": 1,
-    },
-    {
-        "name": "Teknosa",
-        "mode": "outlet",
-        "urls": ["https://www.teknosa.com/outlet-ipl-lazer-epilasyon"],
-        "title_keywords": ["braun", "philips", "lumea"],
-        "page_sep": "?page=",
-        "link_pattern": "-p-",
-        "must_end_with": "",
-        "max_pages": 10,
-        "use_cdp": False,
-        "fast_fetch": True,
-        "start_page_param": 1,
     },
     {
         "name": "Vatan Bilgisayar",
-        "mode": "outlet",
-        "urls": ["https://www.vatanbilgisayar.com/outlet"],
-        "page_sep": "/?page=",
-        "link_pattern": "outlet",
-        "must_end_with": ".html",
-        "max_pages": 20,
+        "domain": "www.vatanbilgisayar.com",
         "use_cdp": True,
         "fast_fetch": False,
-        "start_page_param": 2,
+        "tasks": [
+            {
+                "mode": "outlet",
+                "urls": ["https://www.vatanbilgisayar.com/outlet"],
+                "page_sep": "/?page=",
+                "link_pattern": "outlet",
+                "must_end_with": ".html",
+                "max_pages": 12,
+                "start_page_param": 2,
+            },
+            {
+                "mode": "price_drop",
+                "urls": [
+                    "https://www.vatanbilgisayar.com/cep-telefonu-modelleri/",
+                    "https://www.vatanbilgisayar.com/televizyon/",
+                    "https://www.vatanbilgisayar.com/dyson/",
+                    "https://www.vatanbilgisayar.com/logitech/",
+                ],
+                "page_sep": "?page=",
+                "link_pattern": ".html",
+                "must_end_with": ".html",
+                "max_pages": 2,
+                "start_page_param": 2,
+            },
+            {
+                "mode": "price_drop",
+                "urls": ["https://www.vatanbilgisayar.com/ipl-lazer-epilasyon-cihazlari/"],
+                "title_keywords": ["braun", "philips", "lumea"],
+                "page_sep": "?page=",
+                "link_pattern": ".html",
+                "must_end_with": ".html",
+                "max_pages": 2,
+                "start_page_param": 2,
+            },
+        ],
     },
     {
         "name": "MediaMarkt",
-        "mode": "outlet",
-        "urls": ["https://www.mediamarkt.com.tr/tr/category/outlet-753011.html"],
-        "page_sep": "?page=",
-        "link_pattern": "/tr/product/",
-        "must_end_with": ".html",
-        "max_pages": 20,
+        "domain": "www.mediamarkt.com.tr",
         "use_cdp": False,
         "fast_fetch": False,
-        "start_page_param": 2,
-    },
-    # --- NORMAL ÜRÜN %25+ İNDİRİM TAKİBİ (Telefon, TV, Dyson, Logitech + Braun IPL & Philips Lumea) ---
-    {
-        "name": "Teknosa",
-        "mode": "price_drop",
-        "urls": [
-            "https://www.teknosa.com/cep-telefonu-c-100001",
-            "https://www.teknosa.com/televizyon-c-101001",
-            "https://www.teknosa.com/dyson",
-            "https://www.teknosa.com/logitech-b-2339",
-            "https://www.teknosa.com/braun-ipl-lazer-epilasyon-bc-118002002",
-            "https://www.teknosa.com/philips-ipl-lazer-epilasyon-bc-118002002",
+        "tasks": [
+            {
+                "mode": "outlet",
+                "urls": ["https://www.mediamarkt.com.tr/tr/category/outlet-753011.html"],
+                "page_sep": "?page=",
+                "link_pattern": "/tr/product/",
+                "must_end_with": ".html",
+                "max_pages": 12,
+                "start_page_param": 2,
+            },
+            {
+                "mode": "price_drop",
+                "urls": [
+                    "https://www.mediamarkt.com.tr/tr/category/cep-telefonlari-504171.html",
+                    "https://www.mediamarkt.com.tr/tr/category/televizyon-465019.html",
+                    "https://www.mediamarkt.com.tr/tr/brand/dyson",
+                    "https://www.mediamarkt.com.tr/tr/brand/logitech",
+                ],
+                "page_sep": "?page=",
+                "link_pattern": "/tr/product/",
+                "must_end_with": ".html",
+                "max_pages": 2,
+                "start_page_param": 2,
+            },
+            {
+                "mode": "price_drop",
+                "urls": ["https://www.mediamarkt.com.tr/tr/category/ipl-lazer-epilasyon-cihazi-582509.html"],
+                "title_keywords": ["braun", "philips", "lumea"],
+                "page_sep": "?page=",
+                "link_pattern": "/tr/product/",
+                "must_end_with": ".html",
+                "max_pages": 2,
+                "start_page_param": 2,
+            },
         ],
-        "page_sep": "?page=",
-        "link_pattern": "-p-",
-        "must_end_with": "",
-        "max_pages": 6,
-        "use_cdp": False,
-        "fast_fetch": True,
-        "start_page_param": 1,
-    },
-    {
-        "name": "Vatan Bilgisayar",
-        "mode": "price_drop",
-        "urls": [
-            "https://www.vatanbilgisayar.com/cep-telefonu-modelleri/",
-            "https://www.vatanbilgisayar.com/televizyon/",
-            "https://www.vatanbilgisayar.com/dyson/",
-            "https://www.vatanbilgisayar.com/logitech/",
-        ],
-        "page_sep": "?page=",
-        "link_pattern": ".html",
-        "must_end_with": ".html",
-        "max_pages": 4,
-        "use_cdp": True,
-        "fast_fetch": False,
-        "start_page_param": 2,
-    },
-    {
-        "name": "Vatan Bilgisayar",
-        "mode": "price_drop",
-        "urls": ["https://www.vatanbilgisayar.com/ipl-lazer-epilasyon-cihazlari/"],
-        "title_keywords": ["braun", "philips", "lumea"],
-        "page_sep": "?page=",
-        "link_pattern": ".html",
-        "must_end_with": ".html",
-        "max_pages": 3,
-        "use_cdp": True,
-        "fast_fetch": False,
-        "start_page_param": 2,
-    },
-    {
-        "name": "MediaMarkt",
-        "mode": "price_drop",
-        "urls": [
-            "https://www.mediamarkt.com.tr/tr/category/cep-telefonlari-504171.html",
-            "https://www.mediamarkt.com.tr/tr/category/televizyon-465019.html",
-            "https://www.mediamarkt.com.tr/tr/brand/dyson",
-            "https://www.mediamarkt.com.tr/tr/brand/logitech",
-        ],
-        "page_sep": "?page=",
-        "link_pattern": "/tr/product/",
-        "must_end_with": ".html",
-        "max_pages": 4,
-        "use_cdp": False,
-        "fast_fetch": False,
-        "start_page_param": 2,
-    },
-    {
-        "name": "MediaMarkt",
-        "mode": "price_drop",
-        "urls": ["https://www.mediamarkt.com.tr/tr/category/ipl-lazer-epilasyon-cihazi-582509.html"],
-        "title_keywords": ["braun", "philips", "lumea"],
-        "page_sep": "?page=",
-        "link_pattern": "/tr/product/",
-        "must_end_with": ".html",
-        "max_pages": 3,
-        "use_cdp": False,
-        "fast_fetch": False,
-        "start_page_param": 2,
     },
 ]
 
@@ -246,7 +240,7 @@ def is_cloudflare(text: str) -> bool:
 
 
 def pass_cloudflare(sb, url: str, first_page: bool) -> str:
-    sb.uc_open_with_reconnect(url, 8 if first_page else 3)
+    sb.uc_open_with_reconnect(url, 7 if first_page else 2)
     title = sb.get_title()
     attempts = 3 if first_page else 1
     for _ in range(attempts):
@@ -256,7 +250,7 @@ def pass_cloudflare(sb, url: str, first_page: bool) -> str:
             sb.uc_gui_click_captcha()
         except Exception:
             pass
-        sb.sleep(6)
+        sb.sleep(5)
         title = sb.get_title()
     return title
 
@@ -264,10 +258,10 @@ def pass_cloudflare(sb, url: str, first_page: bool) -> str:
 def pass_cloudflare_cdp(sb, url: str, first_page: bool) -> tuple[str, str]:
     if first_page:
         sb.activate_cdp_mode(url)
-        sb.sleep(6)
+        sb.sleep(5)
     else:
         sb.cdp.open(url)
-        sb.sleep(3)
+        sb.sleep(1.8)
 
     title = sb.cdp.get_title()
     attempts = 3 if first_page else 1
@@ -278,7 +272,7 @@ def pass_cloudflare_cdp(sb, url: str, first_page: bool) -> tuple[str, str]:
             sb.cdp.gui_click_captcha()
         except Exception:
             pass
-        sb.sleep(6)
+        sb.sleep(5)
         title = sb.cdp.get_title()
 
     return title, sb.cdp.get_page_source()
@@ -307,7 +301,7 @@ def find_product_card(anchor, link_pattern: str):
         if not parent or parent.name in ("body", "html", "[document]"):
             break
         unique_links = {
-            x["href"].split("?")[0]
+            x["href"].split("?")[0].split("#")[0]
             for x in parent.find_all("a", href=True)
             if link_pattern in x["href"]
         }
@@ -438,7 +432,7 @@ def enrich_with_akakce(items: list[dict]):
                             break
                 except Exception:
                     continue
-                time.sleep(random.uniform(1.0, 1.8))
+                time.sleep(random.uniform(0.8, 1.4))
     except Exception:
         for item in items:
             if "akakce_url" not in item:
@@ -446,21 +440,21 @@ def enrich_with_akakce(items: list[dict]):
                 item["new_price"] = ""
 
 
-def parse_products(html: str, current_url: str, target: dict, seen_in_target: set) -> list[dict]:
+def parse_products(html: str, current_url: str, site_name: str, task: dict, seen_in_task: set) -> list[dict]:
     soup = BeautifulSoup(html, "html.parser")
     page_new = []
-    link_pattern = target["link_pattern"]
-    must_end = target.get("must_end_with", "")
-    title_keywords = [k.lower() for k in target.get("title_keywords", [])]
+    link_pattern = task["link_pattern"]
+    must_end = task.get("must_end_with", "")
+    title_keywords = [k.lower() for k in task.get("title_keywords", [])]
 
     for a in soup.find_all("a", href=True):
         href = a["href"]
         if link_pattern not in href:
             continue
-        full_url = urljoin(current_url, href).split("?")[0]
+        full_url = urljoin(current_url, href).split("?")[0].split("#")[0]
         if must_end and not full_url.endswith(must_end):
             continue
-        if full_url in seen_in_target:
+        if full_url in seen_in_task:
             continue
 
         raw_title = " ".join((a.get("title") or a.get_text(" ", strip=True) or "").split())
@@ -472,15 +466,15 @@ def parse_products(html: str, current_url: str, target: dict, seen_in_target: se
 
         card = find_product_card(a, link_pattern)
         price_str, price_num = extract_price(card)
-        if price_num is None and target["mode"] == "price_drop":
+        if price_num is None and task["mode"] == "price_drop":
             continue
 
-        seen_in_target.add(full_url)
+        seen_in_task.add(full_url)
         image_url = extract_image(card, current_url)
         page_new.append(
             {
-                "site": target["name"],
-                "mode": target["mode"],
+                "site": site_name,
+                "mode": task["mode"],
                 "title": title,
                 "price": price_str,
                 "price_num": price_num,
@@ -491,63 +485,53 @@ def parse_products(html: str, current_url: str, target: dict, seen_in_target: se
     return page_new
 
 
-def scrape_target(target: dict) -> tuple[list[dict], str]:
-    all_items = []
-    seen_in_target = set()
-    first_title = ""
+def scrape_site_group(group: dict) -> list[dict]:
+    results = []
     browser_ready = False
 
     with SB(uc=True, xvfb=True, locale_code="tr") as sb:
-        for base_url in target["urls"]:
-            empty_streak = 0
-            for step in range(target["max_pages"]):
-                if step == 0:
-                    url = base_url
-                else:
-                    page_param = target["start_page_param"] + (step - 1)
-                    sep = "&page=" if "?" in base_url else target["page_sep"]
-                    url = f"{base_url}{sep}{page_param}"
-
-                try:
-                    if target.get("use_cdp"):
-                        title, html = pass_cloudflare_cdp(sb, url, first_page=(not browser_ready))
-                        if not browser_ready:
-                            first_title = title
-                        browser_ready = True
-                        if is_cloudflare(title):
-                            break
-                    elif not browser_ready or not target.get("fast_fetch"):
-                        title = pass_cloudflare(sb, url, first_page=(not browser_ready))
-                        if not browser_ready:
-                            first_title = title
-                        browser_ready = True
-                        if is_cloudflare(title):
-                            break
-                        html = sb.get_page_source()
+        for task in group["tasks"]:
+            seen_in_task = set()
+            task_items = []
+            for base_url in task["urls"]:
+                for step in range(task["max_pages"]):
+                    if step == 0:
+                        url = base_url
                     else:
-                        html = fetch_html_in_browser(sb, url)
-                        if not html or is_cloudflare(html[:1500]):
-                            title = pass_cloudflare(sb, url, first_page=False)
+                        page_param = task["start_page_param"] + (step - 1)
+                        sep = "&page=" if "?" in base_url else task["page_sep"]
+                        url = f"{base_url}{sep}{page_param}"
+
+                    try:
+                        if group.get("use_cdp"):
+                            title, html = pass_cloudflare_cdp(sb, url, first_page=(not browser_ready))
+                            browser_ready = True
+                            if is_cloudflare(title):
+                                break
+                        elif not browser_ready or not group.get("fast_fetch"):
+                            title = pass_cloudflare(sb, url, first_page=(not browser_ready))
+                            browser_ready = True
                             if is_cloudflare(title):
                                 break
                             html = sb.get_page_source()
-                except Exception as e:
-                    if not browser_ready:
-                        first_title = f"Hata: {str(e)[:60]}"
-                    break
-
-                page_new = parse_products(html, url, target, seen_in_target)
-                if not page_new:
-                    empty_streak += 1
-                    if empty_streak >= 2:
+                        else:
+                            html = fetch_html_in_browser(sb, url)
+                            if not html or is_cloudflare(html[:1500]):
+                                title = pass_cloudflare(sb, url, first_page=False)
+                                if is_cloudflare(title):
+                                    break
+                                html = sb.get_page_source()
+                    except Exception:
                         break
-                else:
-                    empty_streak = 0
-                    all_items.extend(page_new)
 
-                time.sleep(random.uniform(0.3, 0.7) if target.get("fast_fetch") and browser_ready else random.uniform(0.8, 1.5))
+                    page_new = parse_products(html, url, group["name"], task, seen_in_task)
+                    if not page_new:
+                        break
+                    task_items.extend(page_new)
+                    time.sleep(random.uniform(0.2, 0.5) if group.get("fast_fetch") and browser_ready else random.uniform(0.5, 1.0))
 
-    return all_items, first_title
+            results.append((task["mode"], task_items))
+    return results
 
 
 def main():
@@ -555,59 +539,70 @@ def main():
     seen_outlet = state["seen_outlet"]
     prices = state["prices"]
     to_notify = []
+    notified_urls = set()
 
-    for target in TARGETS:
-        domain = urlparse(target["urls"][0]).netloc
+    for group in SITE_GROUPS:
+        domain = group["domain"]
+        is_first_outlet_run = not any(domain in u for u in seen_outlet)
+        outlet_products_all = []
+        new_outlets = []
+
         try:
-            products, _ = scrape_target(target)
+            task_results = scrape_site_group(group)
         except Exception as e:
-            print(f"[{target['name']} - {target['mode']}] Hata: {e}")
+            print(f"[{group['name']}] Hata: {e}")
             continue
 
-        if target["mode"] == "outlet":
-            is_first_run = not any(domain in u for u in seen_outlet)
-            new_outlets = []
-            for item in products:
-                url = item["url"]
-                price_num = item["price_num"]
-                if url not in seen_outlet:
-                    seen_outlet.add(url)
-                    if price_num is not None:
+        for mode, products in task_results:
+            if mode == "outlet":
+                outlet_products_all.extend(products)
+                for item in products:
+                    url = item["url"]
+                    price_num = item["price_num"]
+                    if url not in seen_outlet:
+                        seen_outlet.add(url)
+                        if price_num is not None:
+                            prices[url] = price_num
+                        if url not in notified_urls:
+                            item["notify_type"] = "new_outlet"
+                            new_outlets.append(item)
+                    elif price_num is not None:
+                        old_price = prices.get(url)
+                        if old_price and price_num <= old_price * (1 - DROP_THRESHOLD) and url not in notified_urls:
+                            item["notify_type"] = "price_drop"
+                            item["old_price"] = format_tl(old_price)
+                            item["drop_pct"] = int(round((1 - price_num / old_price) * 100))
+                            to_notify.append(item)
+                            notified_urls.add(url)
                         prices[url] = price_num
-                    item["notify_type"] = "new_outlet"
-                    new_outlets.append(item)
-                elif price_num is not None:
+            else:
+                for item in products:
+                    url = item["url"]
+                    price_num = item["price_num"]
+                    if price_num is None:
+                        continue
                     old_price = prices.get(url)
-                    if old_price and price_num <= old_price * (1 - DROP_THRESHOLD):
+                    if old_price and price_num <= old_price * (1 - DROP_THRESHOLD) and url not in notified_urls:
                         item["notify_type"] = "price_drop"
                         item["old_price"] = format_tl(old_price)
                         item["drop_pct"] = int(round((1 - price_num / old_price) * 100))
                         to_notify.append(item)
+                        notified_urls.add(url)
                     prices[url] = price_num
 
-            if is_first_run and products:
-                send_telegram(
-                    f"<b>{target['name']} Outlet aktifleşti!</b> {len(products)} ürün kaydedildi."
-                )
-            elif len(new_outlets) > MAX_NOTIFY_PER_SITE:
-                send_telegram(
-                    f"<b>{target['name']} Outlet güncellendi!</b> {len(new_outlets)} yeni kayıt sessizce eklendi."
-                )
-            else:
-                to_notify.extend(new_outlets)
+        if is_first_outlet_run and outlet_products_all:
+            send_telegram(
+                f"<b>{group['name']} Outlet aktifleşti!</b> {len(outlet_products_all)} ürün kaydedildi."
+            )
+        elif len(new_outlets) > MAX_NOTIFY_PER_SITE:
+            send_telegram(
+                f"<b>{group['name']} Outlet güncellendi!</b> {len(new_outlets)} yeni kayıt sessizce eklendi."
+            )
         else:
-            for item in products:
-                url = item["url"]
-                price_num = item["price_num"]
-                if price_num is None:
-                    continue
-                old_price = prices.get(url)
-                if old_price and price_num <= old_price * (1 - DROP_THRESHOLD):
-                    item["notify_type"] = "price_drop"
-                    item["old_price"] = format_tl(old_price)
-                    item["drop_pct"] = int(round((1 - price_num / old_price) * 100))
+            for item in new_outlets:
+                if item["url"] not in notified_urls:
                     to_notify.append(item)
-                prices[url] = price_num
+                    notified_urls.add(item["url"])
 
     if to_notify:
         enrich_with_akakce(to_notify)
