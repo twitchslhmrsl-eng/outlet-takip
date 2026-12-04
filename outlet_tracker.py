@@ -12,14 +12,17 @@ TELEGRAM_TOKEN = os.getenv("TELEGRAM_TOKEN")
 TELEGRAM_CHAT_ID = os.getenv("TELEGRAM_CHAT_ID")
 DATA_FILE = "seen.json"
 MAX_NOTIFY_PER_SITE = 25
+DROP_THRESHOLD = 0.25  # %25 ve üzeri indirim
 
 # En az 3 haneli veya binlik noktalı gerçek fiyatları yakalar ("00 TL" asla yakalanmaz)
 PRICE_RE = re.compile(r"(?<!,)\b(\d{1,3}(?:\.\d{3})+|\d{3,})(?:,(\d{1,2}))?\s*(?:TL|₺)")
-MM_DASH_PRICE_RE = re.compile(r"\b(\d{1,3}(?:\.\d{3})+)\s*,-")
+DASH_PRICE_RE = re.compile(r"(?:₺\s*)?\b(\d{1,3}(?:\.\d{3})+|\d{3,})\s*,\s*[–-]")
 
-SITES = [
+TARGETS = [
+    # --- OUTLET TAKİBİ (Yeni ürün + %25 fiyat düşüşü) ---
     {
         "name": "Teknosa",
+        "mode": "outlet",
         "urls": [
             "https://www.teknosa.com/outlet-cep-telefonu",
             "https://www.teknosa.com/outlet-laptop-notebook",
@@ -30,29 +33,83 @@ SITES = [
         "page_sep": "?page=",
         "link_pattern": "-p-",
         "must_end_with": "",
-        "max_pages": 30,
+        "max_pages": 20,
         "use_cdp": False,
         "fast_fetch": True,
         "start_page_param": 1,
     },
     {
         "name": "Vatan Bilgisayar",
+        "mode": "outlet",
         "urls": ["https://www.vatanbilgisayar.com/outlet"],
         "page_sep": "/?page=",
         "link_pattern": "outlet",
         "must_end_with": ".html",
-        "max_pages": 30,
+        "max_pages": 20,
         "use_cdp": True,
         "fast_fetch": False,
         "start_page_param": 2,
     },
     {
         "name": "MediaMarkt",
+        "mode": "outlet",
         "urls": ["https://www.mediamarkt.com.tr/tr/category/outlet-753011.html"],
         "page_sep": "?page=",
         "link_pattern": "/tr/product/",
         "must_end_with": ".html",
-        "max_pages": 30,
+        "max_pages": 20,
+        "use_cdp": False,
+        "fast_fetch": False,
+        "start_page_param": 2,
+    },
+    # --- NORMAL ÜRÜN %25+ İNDİRİM TAKİBİ (Telefon, TV, Dyson, Logitech) ---
+    {
+        "name": "Teknosa",
+        "mode": "price_drop",
+        "urls": [
+            "https://www.teknosa.com/cep-telefonu-c-100001",
+            "https://www.teknosa.com/televizyon-c-101001",
+            "https://www.teknosa.com/dyson",
+            "https://www.teknosa.com/logitech-b-2339",
+        ],
+        "page_sep": "?page=",
+        "link_pattern": "-p-",
+        "must_end_with": "",
+        "max_pages": 6,
+        "use_cdp": False,
+        "fast_fetch": True,
+        "start_page_param": 1,
+    },
+    {
+        "name": "Vatan Bilgisayar",
+        "mode": "price_drop",
+        "urls": [
+            "https://www.vatanbilgisayar.com/cep-telefonu-modelleri/",
+            "https://www.vatanbilgisayar.com/televizyon/",
+            "https://www.vatanbilgisayar.com/dyson/",
+            "https://www.vatanbilgisayar.com/logitech/",
+        ],
+        "page_sep": "?page=",
+        "link_pattern": ".html",
+        "must_end_with": ".html",
+        "max_pages": 4,
+        "use_cdp": True,
+        "fast_fetch": False,
+        "start_page_param": 2,
+    },
+    {
+        "name": "MediaMarkt",
+        "mode": "price_drop",
+        "urls": [
+            "https://www.mediamarkt.com.tr/tr/category/cep-telefonlari-504171.html",
+            "https://www.mediamarkt.com.tr/tr/category/televizyon-465019.html",
+            "https://www.mediamarkt.com.tr/tr/brand/dyson",
+            "https://www.mediamarkt.com.tr/tr/brand/logitech",
+        ],
+        "page_sep": "?page=",
+        "link_pattern": "/tr/product/",
+        "must_end_with": ".html",
+        "max_pages": 4,
         "use_cdp": False,
         "fast_fetch": False,
         "start_page_param": 2,
@@ -120,16 +177,27 @@ def send_telegram(message: str, image_url: str = ""):
     )
 
 
-def load_seen() -> set:
+def load_state() -> dict:
     if not os.path.exists(DATA_FILE):
-        return set()
+        return {"seen_outlet": set(), "prices": {}}
     with open(DATA_FILE, "r", encoding="utf-8") as f:
-        return set(json.load(f))
+        data = json.load(f)
+    # Eski liste formatını otomatik yeni yapıya dönüştür
+    if isinstance(data, list):
+        return {"seen_outlet": set(data), "prices": {}}
+    return {
+        "seen_outlet": set(data.get("seen_outlet", [])),
+        "prices": data.get("prices", {}),
+    }
 
 
-def save_seen(urls: set):
+def save_state(state: dict):
+    out = {
+        "seen_outlet": sorted(state["seen_outlet"]),
+        "prices": state["prices"],
+    }
     with open(DATA_FILE, "w", encoding="utf-8") as f:
-        json.dump(sorted(urls), f, ensure_ascii=False, indent=2)
+        json.dump(out, f, ensure_ascii=False, indent=2)
 
 
 def is_cloudflare(text: str) -> bool:
@@ -215,13 +283,21 @@ def normalize_price_text(text: str) -> str:
     return t
 
 
-def format_match(m) -> str:
-    whole = m.group(1)
-    frac = m.group(2)
-    return f"{whole},{frac} TL" if frac else f"{whole} TL"
+def to_float(whole: str, frac: str | None) -> float:
+    num_str = whole.replace(".", "")
+    if frac:
+        num_str += f".{frac}"
+    return float(num_str)
 
 
-def extract_price(card) -> str:
+def format_tl(val: float) -> str:
+    s = f"{val:,.2f}"
+    whole, frac = s.split(".")
+    whole = whole.replace(",", ".")
+    return f"{whole} TL" if frac == "00" else f"{whole},{frac} TL"
+
+
+def extract_price(card) -> tuple[str, float | None]:
     text = normalize_price_text(card.get_text(" ", strip=True))
     cleaned = re.sub(
         r"(?:ayda|\d+\s*[x×])\s*(?:₺\s*)?\d[\d.,]*\s*(?:TL|₺)",
@@ -231,11 +307,17 @@ def extract_price(card) -> str:
     )
     matches = list(PRICE_RE.finditer(cleaned))
     if matches:
-        return format_match(matches[-1])
-    dash_matches = MM_DASH_PRICE_RE.findall(cleaned)
+        m = matches[-1]
+        val = to_float(m.group(1), m.group(2))
+        return format_tl(val), val
+
+    dash_matches = list(DASH_PRICE_RE.finditer(cleaned))
     if dash_matches:
-        return f"{dash_matches[-1]} TL"
-    return "Belirtilmedi"
+        m = dash_matches[-1]
+        val = to_float(m.group(1), None)
+        return format_tl(val), val
+
+    return "Belirtilmedi", None
 
 
 def extract_image(card, current_url: str) -> str:
@@ -261,7 +343,6 @@ def extract_image(card, current_url: str) -> str:
 
 
 def clean_title(raw_title: str) -> str:
-    # Vatan kartlarındaki baştaki puan ("5,0"), sondaki fiyat ("1.983 TL") ve stok kodu gürültüsünü temizle
     t = re.sub(r"^\d+,\d+\s+", "", raw_title)
     t = re.sub(r"\s+\d{1,3}(?:\.\d{3})*(?:,\d{2})?\s*(?:TL|₺)$", "", t)
     return " ".join(t.split())[:160]
@@ -276,10 +357,8 @@ def clean_query(title: str) -> str:
         clean_w = w.strip(",.;:()[]{}-")
         if not clean_w:
             continue
-        # Puanları ("5,0") ve Vatan'ın 4-6 haneli tekil stok numaralarını ("45907") atla
         if re.match(r"^\d+,\d+$", clean_w) or re.match(r"^\d{4,6}$", clean_w):
             continue
-        # "MU8F2TU/A", "A3983H11", "X1504MA-BQ1256W" gibi üretici kodlarını atla; "16GB", "256GB", "5G", "V15S" kalsın
         if "/" in clean_w and any(c.isdigit() for c in clean_w) and not re.match(r"^\d+/\d+$", clean_w):
             continue
         if len(clean_w) >= 6 and any(c.isalpha() for c in clean_w) and any(c.isdigit() for c in clean_w):
@@ -307,7 +386,6 @@ def enrich_with_akakce(items: list[dict]):
                     if is_cloudflare(title):
                         continue
                     soup = BeautifulSoup(sb.get_page_source(), "html.parser")
-                    # İlk ürün kartındaki tam fiyat metnini al
                     for sel in ("ul#CPL li span.pt_v8", "ul#CPL li span.pt_v9", "ul#CPL li", "span.pt_v8", "span.pt_v9"):
                         el = soup.select_one(sel)
                         if not el:
@@ -315,7 +393,8 @@ def enrich_with_akakce(items: list[dict]):
                         raw_price = normalize_price_text(el.get_text("", strip=True))
                         m = PRICE_RE.search(raw_price)
                         if m:
-                            item["new_price"] = format_match(m)
+                            val = to_float(m.group(1), m.group(2))
+                            item["new_price"] = format_tl(val)
                             break
                 except Exception:
                     continue
@@ -327,11 +406,11 @@ def enrich_with_akakce(items: list[dict]):
                 item["new_price"] = ""
 
 
-def parse_products(html: str, current_url: str, site: dict, seen_in_site: set) -> list[dict]:
+def parse_products(html: str, current_url: str, target: dict, seen_in_target: set) -> list[dict]:
     soup = BeautifulSoup(html, "html.parser")
     page_new = []
-    link_pattern = site["link_pattern"]
-    must_end = site.get("must_end_with", "")
+    link_pattern = target["link_pattern"]
+    must_end = target.get("must_end_with", "")
 
     for a in soup.find_all("a", href=True):
         href = a["href"]
@@ -340,7 +419,7 @@ def parse_products(html: str, current_url: str, site: dict, seen_in_site: set) -
         full_url = urljoin(current_url, href).split("?")[0]
         if must_end and not full_url.endswith(must_end):
             continue
-        if full_url in seen_in_site:
+        if full_url in seen_in_target:
             continue
 
         raw_title = " ".join((a.get("title") or a.get_text(" ", strip=True) or "").split())
@@ -348,15 +427,21 @@ def parse_products(html: str, current_url: str, site: dict, seen_in_site: set) -
         if len(title) < 8:
             continue
 
-        seen_in_site.add(full_url)
         card = find_product_card(a, link_pattern)
-        price = extract_price(card)
+        price_str, price_num = extract_price(card)
+        # Menü/footer linklerini elemek için normal ürünlerde fiyat zorunlu
+        if price_num is None and target["mode"] == "price_drop":
+            continue
+
+        seen_in_target.add(full_url)
         image_url = extract_image(card, current_url)
         page_new.append(
             {
-                "site": site["name"],
+                "site": target["name"],
+                "mode": target["mode"],
                 "title": title,
-                "price": price,
+                "price": price_str,
+                "price_num": price_num,
                 "image_url": image_url,
                 "url": full_url,
             }
@@ -364,31 +449,32 @@ def parse_products(html: str, current_url: str, site: dict, seen_in_site: set) -
     return page_new
 
 
-def scrape_site(site: dict) -> tuple[list[dict], str]:
+def scrape_target(target: dict) -> tuple[list[dict], str]:
     all_items = []
-    seen_in_site = set()
+    seen_in_target = set()
     first_title = ""
     browser_ready = False
 
     with SB(uc=True, xvfb=True, locale_code="tr") as sb:
-        for base_url in site["urls"]:
+        for base_url in target["urls"]:
             empty_streak = 0
-            for step in range(site["max_pages"]):
+            for step in range(target["max_pages"]):
                 if step == 0:
                     url = base_url
                 else:
-                    page_param = site["start_page_param"] + (step - 1)
-                    url = f"{base_url}{site['page_sep']}{page_param}"
+                    page_param = target["start_page_param"] + (step - 1)
+                    sep = "&page=" if "?" in base_url else target["page_sep"]
+                    url = f"{base_url}{sep}{page_param}"
 
                 try:
-                    if site.get("use_cdp"):
+                    if target.get("use_cdp"):
                         title, html = pass_cloudflare_cdp(sb, url, first_page=(not browser_ready))
                         if not browser_ready:
                             first_title = title
                         browser_ready = True
                         if is_cloudflare(title):
                             break
-                    elif not browser_ready or not site.get("fast_fetch"):
+                    elif not browser_ready or not target.get("fast_fetch"):
                         title = pass_cloudflare(sb, url, first_page=(not browser_ready))
                         if not browser_ready:
                             first_title = title
@@ -408,7 +494,7 @@ def scrape_site(site: dict) -> tuple[list[dict], str]:
                         first_title = f"Hata: {str(e)[:60]}"
                     break
 
-                page_new = parse_products(html, url, site, seen_in_site)
+                page_new = parse_products(html, url, target, seen_in_target)
                 if not page_new:
                     empty_streak += 1
                     if empty_streak >= 2:
@@ -417,45 +503,70 @@ def scrape_site(site: dict) -> tuple[list[dict], str]:
                     empty_streak = 0
                     all_items.extend(page_new)
 
-                time.sleep(random.uniform(0.4, 0.9) if site.get("fast_fetch") and browser_ready else random.uniform(1.0, 2.0))
+                time.sleep(random.uniform(0.3, 0.7) if target.get("fast_fetch") and browser_ready else random.uniform(0.8, 1.5))
 
     return all_items, first_title
 
 
 def main():
-    seen = load_seen()
+    state = load_state()
+    seen_outlet = state["seen_outlet"]
+    prices = state["prices"]
     to_notify = []
 
-    for site in SITES:
-        domain = urlparse(site["urls"][0]).netloc
-        is_site_first_run = not any(domain in u for u in seen)
-
+    for target in TARGETS:
+        domain = urlparse(target["urls"][0]).netloc
         try:
-            products, page_title = scrape_site(site)
-            new_items = []
-            for item in products:
-                if item["url"] not in seen:
-                    seen.add(item["url"])
-                    new_items.append(item)
+            products, _ = scrape_target(target)
+        except Exception as e:
+            print(f"[{target['name']} - {target['mode']}] Hata: {e}")
+            continue
 
-            if is_site_first_run:
-                if len(products) > 0:
-                    send_telegram(
-                        f"<b>{site['name']} aktifleşti!</b> {len(products)} mevcut ürün kaydedildi; "
-                        "bundan sonra yeni ürün düştükçe fiyatıyla birlikte bildirim gelecek."
-                    )
-                else:
-                    print(f"[{site['name']}] Henüz açılamadı (Sayfa: {page_title})")
-            elif len(new_items) > MAX_NOTIFY_PER_SITE:
+        if target["mode"] == "outlet":
+            is_first_run = not any(domain in u for u in seen_outlet)
+            new_outlets = []
+            for item in products:
+                url = item["url"]
+                price_num = item["price_num"]
+                if url not in seen_outlet:
+                    seen_outlet.add(url)
+                    if price_num is not None:
+                        prices[url] = price_num
+                    item["notify_type"] = "new_outlet"
+                    new_outlets.append(item)
+                elif price_num is not None:
+                    old_price = prices.get(url)
+                    if old_price and price_num <= old_price * (1 - DROP_THRESHOLD):
+                        item["notify_type"] = "price_drop"
+                        item["old_price"] = format_tl(old_price)
+                        item["drop_pct"] = int(round((1 - price_num / old_price) * 100))
+                        to_notify.append(item)
+                    prices[url] = price_num
+
+            if is_first_run and products:
                 send_telegram(
-                    f"<b>{site['name']} kategori listesi güncellendi!</b>\n"
-                    f"Toplam {len(products)} ürün tarandı, {len(new_items)} yeni kayıt sessizce hafızaya eklendi. "
-                    "Bundan sonra gerçekten yeni düşenler tek tek gelecek."
+                    f"<b>{target['name']} Outlet aktifleşti!</b> {len(products)} ürün kaydedildi."
+                )
+            elif len(new_outlets) > MAX_NOTIFY_PER_SITE:
+                send_telegram(
+                    f"<b>{target['name']} Outlet güncellendi!</b> {len(new_outlets)} yeni kayıt sessizce eklendi."
                 )
             else:
-                to_notify.extend(new_items)
-        except Exception as e:
-            print(f"[{site['name']}] Hata: {e}")
+                to_notify.extend(new_outlets)
+        else:
+            # Normal ürünlerde %25+ fiyat düşüşü takibi
+            for item in products:
+                url = item["url"]
+                price_num = item["price_num"]
+                if price_num is None:
+                    continue
+                old_price = prices.get(url)
+                if old_price and price_num <= old_price * (1 - DROP_THRESHOLD):
+                    item["notify_type"] = "price_drop"
+                    item["old_price"] = format_tl(old_price)
+                    item["drop_pct"] = int(round((1 - price_num / old_price) * 100))
+                    to_notify.append(item)
+                prices[url] = price_num
 
     if to_notify:
         enrich_with_akakce(to_notify)
@@ -465,10 +576,20 @@ def main():
                 if item.get("new_price")
                 else ""
             )
+            if item.get("notify_type") == "price_drop":
+                header = f"<b>🔥 %{item['drop_pct']} Fiyat Düştü! ({item['site']})</b>"
+                price_block = (
+                    f"<b>Eski Fiyat:</b> {item['old_price']}\n"
+                    f"<b>Yeni Fiyat:</b> {item['price']}\n"
+                )
+            else:
+                header = f"<b>Yeni Outlet Ürünü ({item['site']})</b>"
+                price_block = f"<b>Outlet Fiyatı:</b> {item['price']}\n"
+
             msg = (
-                f"<b>Yeni Outlet Ürünü ({item['site']})</b>\n"
+                f"{header}\n"
                 f"{item['title']}\n"
-                f"<b>Outlet Fiyatı:</b> {item['price']}\n"
+                f"{price_block}"
                 f"{akakce_line}\n"
                 f"{item['url']}\n\n\n\n"
                 f"<a href=\"{item['akakce_url']}\">Akakçe'de Sıfır Fiyatını Gör</a>"
@@ -476,7 +597,7 @@ def main():
             send_telegram(msg, item.get("image_url", ""))
             time.sleep(0.5)
 
-    save_seen(seen)
+    save_state(state)
 
 
 if __name__ == "__main__":
