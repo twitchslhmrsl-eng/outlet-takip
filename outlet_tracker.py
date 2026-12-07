@@ -14,10 +14,10 @@ DATA_FILE = "seen.json"
 MAX_NOTIFY_PER_SITE = 25
 DROP_THRESHOLD = 0.25  # %25 ve üzeri indirim
 
-# Hem "11.999 TL / ₺" hem "₺11.999,00" formatlarını yakalar ("00 TL" asla yakalanmaz)
+# Hem "11.999 TL" hem "₺11.999,00" formatlarını yakalar; arkasından rakam gelen ₺'yi önceki sayıya bağlamaz
 PRICE_RE = re.compile(
     r"(?:₺\s*(\d{1,3}(?:\.\d{3})+|\d{3,})(?:,(\d{1,2}))?"
-    r"|(?<!,)\b(\d{1,3}(?:\.\d{3})+|\d{3,})(?:,(\d{1,2}))?\s*(?:TL|₺))"
+    r"|(?<!,)\b(\d{1,3}(?:\.\d{3})+|\d{3,})(?:,(\d{1,2}))?\s*(?:TL|₺(?!\s*\d)))"
 )
 DASH_PRICE_RE = re.compile(r"(?:₺\s*)?\b(\d{1,3}(?:\.\d{3})+|\d{3,})\s*,\s*[–-]")
 
@@ -223,9 +223,11 @@ def load_state() -> dict:
         data = json.load(f)
     if isinstance(data, list):
         return {"seen_outlet": set(data), "prices": {}}
+    raw_prices = data.get("prices", {})
+    clean_prices = {k: v for k, v in raw_prices.items() if v not in (2025.0, 2026.0, 2027.0)}
     return {
         "seen_outlet": set(data.get("seen_outlet", [])),
-        "prices": data.get("prices", {}),
+        "prices": clean_prices,
     }
 
 
@@ -336,11 +338,13 @@ def format_tl(val: float) -> str:
 
 
 def strip_non_price_noise(text: str) -> str:
+    # Teslimat tarihlerini temizle ("05.12.2026", "08.12.2026")
+    cleaned = re.sub(r"\b\d{1,2}\.\d{1,2}\.\d{4}\b", "", text)
     # "3 taksitle ödeme ₺3.999,67", "6 x 1.333,17 TL", "ayda 100,22 TL" ifadelerini temizle
     cleaned = re.sub(
         r"(?:ayda|\d+\s*[x×]|\d+\s*taksit(?:le)?(?:\s*ödeme)?)\s*(?:₺\s*)?\d[\d.,]*(?:\s*(?:TL|₺))?",
         "",
-        text,
+        cleaned,
         flags=re.IGNORECASE,
     )
     # "500 TL Kupon", "1000 TL üzeri" vb. kampanya rakamlarını temizle
@@ -373,7 +377,6 @@ def extract_price_from_text(text: str) -> tuple[str, float | None]:
 
 
 def extract_price(card) -> tuple[str, float | None]:
-    # Önce doğrudan sitelerin kendi fiyat kutularına bak (taksit/kupon metni karışmaz)
     for sel in (
         "[data-test='mms-product-price']",
         "[data-test*='branded-price']",
