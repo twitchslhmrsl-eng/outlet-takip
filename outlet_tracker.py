@@ -4,7 +4,7 @@ import random
 import re
 import time
 import requests
-from urllib.parse import quote_plus, urljoin, urlparse
+from urllib.parse import quote_plus, urljoin
 from bs4 import BeautifulSoup
 from seleniumbase import SB
 
@@ -14,7 +14,11 @@ DATA_FILE = "seen.json"
 MAX_NOTIFY_PER_SITE = 25
 DROP_THRESHOLD = 0.25  # %25 ve üzeri indirim
 
-PRICE_RE = re.compile(r"(?<!,)\b(\d{1,3}(?:\.\d{3})+|\d{3,})(?:,(\d{1,2}))?\s*(?:TL|₺)")
+# Hem "11.999 TL / ₺" hem "₺11.999,00" formatlarını yakalar ("00 TL" asla yakalanmaz)
+PRICE_RE = re.compile(
+    r"(?:₺\s*(\d{1,3}(?:\.\d{3})+|\d{3,})(?:,(\d{1,2}))?"
+    r"|(?<!,)\b(\d{1,3}(?:\.\d{3})+|\d{3,})(?:,(\d{1,2}))?\s*(?:TL|₺))"
+)
 DASH_PRICE_RE = re.compile(r"(?:₺\s*)?\b(\d{1,3}(?:\.\d{3})+|\d{3,})\s*,\s*[–-]")
 
 SITE_GROUPS = [
@@ -331,18 +335,32 @@ def format_tl(val: float) -> str:
     return f"{whole} TL" if frac == "00" else f"{whole},{frac} TL"
 
 
-def extract_price(card) -> tuple[str, float | None]:
-    text = normalize_price_text(card.get_text(" ", strip=True))
+def strip_non_price_noise(text: str) -> str:
+    # "3 taksitle ödeme ₺3.999,67", "6 x 1.333,17 TL", "ayda 100,22 TL" ifadelerini temizle
     cleaned = re.sub(
-        r"(?:ayda|\d+\s*[x×])\s*(?:₺\s*)?\d[\d.,]*\s*(?:TL|₺)",
+        r"(?:ayda|\d+\s*[x×]|\d+\s*taksit(?:le)?(?:\s*ödeme)?)\s*(?:₺\s*)?\d[\d.,]*(?:\s*(?:TL|₺))?",
         "",
         text,
         flags=re.IGNORECASE,
     )
+    # "500 TL Kupon", "1000 TL üzeri" vb. kampanya rakamlarını temizle
+    cleaned = re.sub(
+        r"(?:₺\s*)?\d[\d.,]*\s*(?:TL|₺)\s*(?:kupon|indirim|hediye|puan|altı|üzeri)",
+        "",
+        cleaned,
+        flags=re.IGNORECASE,
+    )
+    return cleaned
+
+
+def extract_price_from_text(text: str) -> tuple[str, float | None]:
+    cleaned = strip_non_price_noise(normalize_price_text(text))
     matches = list(PRICE_RE.finditer(cleaned))
     if matches:
         m = matches[-1]
-        val = to_float(m.group(1), m.group(2))
+        whole = m.group(1) or m.group(3)
+        frac = m.group(2) or m.group(4)
+        val = to_float(whole, frac)
         return format_tl(val), val
 
     dash_matches = list(DASH_PRICE_RE.finditer(cleaned))
@@ -352,6 +370,24 @@ def extract_price(card) -> tuple[str, float | None]:
         return format_tl(val), val
 
     return "Belirtilmedi", None
+
+
+def extract_price(card) -> tuple[str, float | None]:
+    # Önce doğrudan sitelerin kendi fiyat kutularına bak (taksit/kupon metni karışmaz)
+    for sel in (
+        "[data-test='mms-product-price']",
+        "[data-test*='branded-price']",
+        "span.prc-last",
+        "span.product-list__price",
+        "div.product-list__cost",
+    ):
+        el = card.select_one(sel)
+        if el:
+            p_str, p_num = extract_price_from_text(el.get_text(" ", strip=True))
+            if p_num is not None:
+                return p_str, p_num
+
+    return extract_price_from_text(card.get_text(" ", strip=True))
 
 
 def extract_image(card, current_url: str) -> str:
@@ -427,7 +463,9 @@ def enrich_with_akakce(items: list[dict]):
                         raw_price = normalize_price_text(el.get_text("", strip=True))
                         m = PRICE_RE.search(raw_price)
                         if m:
-                            val = to_float(m.group(1), m.group(2))
+                            whole = m.group(1) or m.group(3)
+                            frac = m.group(2) or m.group(4)
+                            val = to_float(whole, frac)
                             item["new_price"] = format_tl(val)
                             break
                 except Exception:
